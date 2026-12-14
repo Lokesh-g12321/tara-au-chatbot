@@ -1,0 +1,41 @@
+{
+  "name": "tara",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Tara: AU Small Finance Bank AI assistant (agentic RAG with tool calling)",
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "db:start": "sh scripts/db.sh start",
+    "db:stop": "sh scripts/db.sh stop",
+    "db:migrate": "node src/db/migrate.ts",
+    "ingest": "node src/ingest/run.ts",
+    "refresh": "node src/ingest/refresh.ts",
+    "crawl": "node ../tools/receiver.js --fresh --copy",
+    "crawl:apply": "node scripts/crawl-apply.ts",
+    "dev": "node --watch src/server.ts",
+    "start": "node src/server.ts",
+    "mcp": "node src/mcp/server.ts",
+    "typecheck": "tsc --noEmit",
+    "eval:search": "node eval/search-eval.ts",
+    "test": "node --test eval/score.test.ts",
+    "eval:hallucination": "node eval/hallucination.ts"
+  },
+  "dependencies": {
+    "@fastify/helmet": "^13.2.1",
+    "@fastify/static": "^11.0.0",
+    "@huggingface/transformers": "^4.3.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fastify": "^5.12.9",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,22 @@
+# Tara v2 on Vercel (container image). Same as Dockerfile; Vercel builds this one.
+# Project settings must include PORT=8080 so Vercel sends traffic to the port the server listens on.
+FROM node:24-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+FROM node:24-slim
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 HF_HOME=/app/.cache
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json tsconfig.json ./
+COPY src ./src
+COPY db ./db
+COPY public ./public
+# Bake the embedding model into the image so pods start without downloading it.
+# (placeholder values only satisfy the config check during the build; real ones come from the environment at run time)
+RUN LLM_API_KEY=build-placeholder ADMIN_TOKEN=build-placeholder node -e "import('./src/retrieval/embed.ts').then(m => m.warmEmbedder())"
+RUN chown -R node:node /app
+USER node
+EXPOSE 8080
+CMD ["sh", "-c", "node src/db/migrate.ts && node src/server.ts"]

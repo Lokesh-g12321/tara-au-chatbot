@@ -1,0 +1,29 @@
+# Every push / PR: type-check, then the free retrieval regression tests against a fresh pgvector database.
+# Answer-quality tests (eval:hallucination) call the model and run nightly / before releases with a CI secret.
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg18
+        env: { POSTGRES_USER: tara, POSTGRES_PASSWORD: tara, POSTGRES_DB: tara }
+        ports: [ "5432:5432" ]
+        options: --health-cmd "pg_isready -U tara" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://tara:tara@localhost:5432/tara
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY || 'ci-placeholder-key' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test                 # answer scorer unit tests
+      - run: node src/db/migrate.ts
+      - run: node src/ingest/run.ts data/pages.jsonl
+      - name: Retrieval regression (must stay >= baseline)
+        run: |
+          node eval/search-eval.ts --set=100,250 | tee out.txt
+          grep -q "(209/210)\|(210/210)" out.txt

@@ -1,0 +1,19 @@
+# Local production-like stack: app + Postgres/pgvector. `docker compose up --build`, then load content:
+#   docker compose run --rm app node src/ingest/run.ts /data/pages.jsonl
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    environment: { POSTGRES_USER: tara, POSTGRES_PASSWORD: tara, POSTGRES_DB: tara }
+    volumes: [ "pgdata:/var/lib/postgresql/data" ]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U tara"], interval: 5s, retries: 10 }
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://tara:tara@db:5432/tara
+      NODE_ENV: production
+    ports: [ "8080:8080" ]
+    volumes: [ "../data:/data:ro" ]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+volumes: { pgdata: {} }

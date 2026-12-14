@@ -1,0 +1,7 @@
+node_modules/
+.pgdata/
+.env
+.cache/
+eval/reports/
+.vercel
+.env*

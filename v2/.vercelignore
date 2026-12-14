@@ -1,0 +1,10 @@
+# Keep local-only and secret files out of the Vercel upload
+.pgdata/
+node_modules/
+.cache/
+.env
+eval/reports/
+*.log
+.env.local
+.env.*.local
+.vercel/

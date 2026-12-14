@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tara · Operations</title>
+  <link rel="stylesheet" href="/admin.css?v=2" />
+</head>
+<body>
+  <header><h1>Tara · Operations</h1><span id="updated"></span></header>
+  <main>
+    <section class="tiles" id="tiles"></section>
+    <section><h2>Answer quality</h2><div class="tiles" id="quality"></div><table id="evalruns"></table>
+      <p class="note">Test set: 365 fixed questions, scored by code (invented or wrong-product figures, expected facts). Answers are re-used until their excerpts, prompt, tools, rates or model change, so only changed questions use model quota. Run <code>npm run eval:hallucination</code>; it also runs nightly.</p></section>
+    <section><h2>Model usage (last 24 h)</h2><table id="usage"></table></section>
+    <section><h2>Answer feedback (last 7 days)</h2><div id="feedback"></div></section>
+    <section><h2>Website changes detected</h2><table id="changes"></table></section>
+  </main>
+  <script src="/admin.js?v=2"></script>
+</body>
+</html>

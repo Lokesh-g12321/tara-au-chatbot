@@ -1,0 +1,22 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# rebuilt or machine-local
+node_modules/
+v2/.pgdata/
+.cache/
+.vercel/
+*.log
+.DS_Store
+v2/eval/reports/
+
+# crawled au.bank.in content (AU's own material) and local crawl output
+data/
+
+# old local copies
+backup-2026-12-12/
