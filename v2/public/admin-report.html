@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tara · Requirements &amp; results</title>
+  <link rel="stylesheet" href="/admin.css?v=3" />
+</head>
+<body>
+  <header><h1>Tara · Requirements &amp; results</h1><nav><a href="/admin">Operations</a> · <b>Requirements &amp; results</b></nav></header>
+  <main>
+    <section><h2>Summary</h2><div class="tiles" id="summary"></div>
+      <p class="note" id="runnote"></p></section>
+    <section><h2>Requirements checklist (AI Discovery Challenge, Theme 1)</h2>
+      <div class="legend"><span class="st ok">Met</span> <span class="st part">Partly</span> <span class="st no">Missing</span></div>
+      <div id="reqs"></div></section>
+    <section><h2>Benchmark results</h2><div class="tiles" id="bench"></div>
+      <h3>By test set</h3><table id="bySet"></table>
+      <h3>By topic</h3><table id="byCategory"></table>
+      <h3>By language</h3><table id="byLanguage"></table>
+      <h3>Refusal and escalation accuracy</h3><table id="refusal"></table>
+      <h3>Response latency (test answers)</h3><div class="tiles" id="latency"></div>
+      <h3>Answering models</h3><table id="models"></table>
+      <h3>Questions that failed</h3><table id="failures"></table></section>
+    <section><h2>Methodology</h2><div id="method"></div></section>
+  </main>
+  <script src="/admin-report.js?v=4"></script>
+</body>
+</html>

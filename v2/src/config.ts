@@ -24,13 +24,20 @@ const Env = z.object({
   LLM_API_KEY: z.string().min(10, 'LLM_API_KEY is missing (set it in .env)'),
   LLM_MODEL: z.string().default('qwen/qwen3.8-27b'),
   LLM_FALLBACKS: z.string().default('openai/gpt-oss-120b'),
+  GEMINI_API_KEY: z.string().optional(),        // models named gemini-* go to Google's OpenAI-compatible endpoint
+  GEMINI_BASE_URL: z.string().url().default('https://generativelanguage.googleapis.com/v1beta/openai'),
+  OPENROUTER_API_KEY: z.string().optional(),    // models named *:free go to OpenRouter (free tier: ~50 requests/day)
+  OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
   LLM_REWRITE_MODEL: z.string().default('openai/gpt-oss-20b'),
   EMBED_MODEL: z.string().default('Xenova/multilingual-e5-small'),
   RATE_LIMIT_PER_MIN: z.coerce.number().default(20),
+  // Sites allowed to embed the chat with widget.js (CSP frame-ancestors), space- or comma-separated, e.g. "https://www.au.bank.in https://au.bank.in". * = any site.
+  WIDGET_ALLOWED_ORIGINS: z.string().default('*'),
   ADMIN_TOKEN: z.string().optional(),            // protects /api/admin/*; unset = admin routes only from localhost
   CONTENT_CHECK_SEC: z.coerce.number().default(60), // how often each server copy checks the database for new crawl content
   CACHE_TTL_SEC: z.coerce.number().default(6 * 3600),
   LOG_LEVEL: z.string().default('info'),
+  STRICT_FIGURES: z.enum(['1', '0', 'true', 'false']).default('1').transform((v) => v === '1' || v === 'true'), // remove figures/links not found in AU's pages
 });
 
 const parsed = Env.safeParse(process.env);

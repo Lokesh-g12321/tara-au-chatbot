@@ -13,6 +13,9 @@ export const sha = (s: string) => createHash('sha256').update(s).digest('hex').s
 export function sourceOf(url: string, given?: string): string {
   if (/\/interest-rates?\//i.test(url)) return 'rates';
   if (/\/support\//i.test(url)) return 'support';
+  // multi-product FAQ pages (/loans-faq, /term-deposits-faq, /faq/...): help text, not one product's page, so they
+  // don't get the product-page boost in search and crowd out the product the question is about
+  if (/^https:\/\/www\.au\.bank\.in\/[^/]*faqs?([-/][^/]*)?$/i.test(url)) return 'support';
   if (/\/blogs?\//i.test(url)) return 'blog';
   return given === 'blog' ? 'blog' : given || 'product';
 }
@@ -24,13 +27,36 @@ export function productOf(url: string): string {
   return RATE_PRODUCT[seg] || seg.replace(/-?interest-rates?-?/g, '').replace(/-/g, '_') || 'other';
 }
 
+// Site-wide widgets that the crawler picks up on most product pages (footer promos, "related blogs" teasers, the blog
+// category list, the search box, the refer-a-friend strip). They say nothing about the page's product and, repeated on
+// hundreds of pages, crowd real sections out of search. Only these exact blocks are removed; see KNOWLEDGE-STORAGE.txt.
+export function stripBoilerplate(text: string): string {
+  return (text + '\n')
+    .replace(/^## National presence\n[\s\S]*?\n## Sustained growth\n[^\n]*\n/m, '')            // "3,000+ touchpoints … balance sheet" promo
+    .replace(/^- \n View balance and transactions\n- \n Download account statement\n- \n Request cheque book\n Download the app\n [^\n]*customers banking on app\n(?:- \n Xpress EMI\n- \n Silverspoon Dining Program\n- \n [^\n]*AU Rewardz\n Learn More\n Apply Now\n)?/m, '') // app promo strip
+    .replace(/^Quick links\n Claim\n Renewal\n Add-on insurance\n(?:- \n)*/m, '')             // insurance quick-links strip
+    .replace(/^(?:## )?Not sure (?:which product|if this card) is right for you\?\n[\s\S]{0,160}?\n 24x7 help\n (?:Get support|Ask Auro anything)\n/gm, '') // "personal assistance / 24x7 help" box
+    .replace(/^## \n [^\n]+\n \d+ min read\n [A-Z][a-z]{2} \d{1,2}, \d{4}\n/gm, '')              // related-blog teasers
+    .replace(/^## \n Great things are best enjoyed together\n Refer this account to your friends and family\.\n Share\n/m, '')
+    .replace(/^ ?Great things are best enjoyed together\n Refer this account to your friends and family\.\n Share\n/m, '')
+    .replace(/^ Try Saying Something\n No results found\n/m, '')                                  // empty search box
+    .replace(/(?:^## [^\n]+\n \d+ Articles\n)+/gm, '')                                             // blog category list (twice)
+    .replace(/^ Enter a valid mobile number\n/gm, '')
+    .replace(/^(?:## \n)? ?AU Personal Loan\n We Help You Fulfill All Your Dreams\n(?:[^\n]*\n){0,10}? Know More\n/m, '') // app widget on card pages (credit score, balances, MF)
+    .replace(/^ On clicking the link you will be leaving AU small Finance Bank[^\n]*\n Proceed\n/gim, '') // third-party exit notice
+    .replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+}
+
 export function prepare(p: RawPage): Prepared | null {
   if (!p.text || !p.url) return null;
   const source = sourceOf(p.url, p.source);
   if (source === 'blog' && p.rte === false) return null; // blog listing pages: teasers only
   // The site hides emails behind "[email protected]" (Cloudflare); never let the model repeat that text.
-  const text = p.text.replace(/\[email[\s ]*protected\]/gi, '(email address shown on au.bank.in)');
-  let title = TITLES[p.url] || cleanTitle(p.title || '');
+  // Non-breaking and other odd spaces -> plain spaces. The crawler does this too, but the store must not depend on it:
+  // a heading with \u00a0 is a different string, so its rate table looks "changed" and exact matching fails.
+  const plain = p.text.replace(/[\u00a0\u2007\u202f\u200b]/g, ' ').replace(/[ \t]+/g, ' ');
+  const text = stripBoilerplate(plain.replace(/\[email\s*protected\]/gi, '(email address shown on au.bank.in)'));
+  let title = TITLES[p.url] || cleanTitle((p.title || '').replace(/[\u00a0\u2007\u202f\u200b]/g, ' '));
   const name = source === 'product' ? slugName(p.url) : '';
   // Slogan titles ("Get Premium Rewards...") -> the product name from the URL, so every section is findable by product name.
   if (name && !TITLES[p.url] && !tokens(title).some((t: string) => tokens(name).includes(t))) title = name;

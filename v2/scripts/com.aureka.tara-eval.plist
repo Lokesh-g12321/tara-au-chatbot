@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Nightly Tara answer test at 02:30 (runs at next wake if the Mac was asleep).
-     Install: replace YOUR_USER below with your macOS user name, then cp scripts/com.aureka.tara-eval.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.aureka.tara-eval.plist
+     Install: cp scripts/com.aureka.tara-eval.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.aureka.tara-eval.plist
      Remove:  launchctl unload ~/Library/LaunchAgents/com.aureka.tara-eval.plist && rm ~/Library/LaunchAgents/com.aureka.tara-eval.plist -->
 <plist version="1.0"><dict>
   <key>Label</key><string>com.aureka.tara-eval</string>
-  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/Users/YOUR_USER/aureka/v2/scripts/nightly-eval.sh</string></array>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/Users/somasekhar/aureka/v2/scripts/nightly-eval.sh</string></array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>30</integer></dict>
-  <key>EnvironmentVariables</key><dict><key>BUDGET</key><string>20</string></dict>
-  <key>StandardErrorPath</key><string>/Users/YOUR_USER/aureka/v2/eval/reports/nightly.err</string>
+  <key>EnvironmentVariables</key><dict><key>BUDGET</key><string>50</string><key>RAG_JUDGE</key><string>60</string></dict>
+  <key>StandardErrorPath</key><string>/Users/somasekhar/aureka/v2/eval/reports/nightly.err</string>
 </dict></plist>

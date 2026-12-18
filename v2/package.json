@@ -21,7 +21,9 @@
     "typecheck": "tsc --noEmit",
     "eval:search": "node eval/search-eval.ts",
     "test": "node --test eval/score.test.ts",
-    "eval:hallucination": "node eval/hallucination.ts"
+    "eval:hallucination": "node eval/hallucination.ts",
+    "eval:rag:testset": "node eval/rag/build-testset.ts",
+    "eval:rag": "node eval/rag/rag-eval.ts"
   },
   "dependencies": {
     "@fastify/helmet": "^13.2.1",

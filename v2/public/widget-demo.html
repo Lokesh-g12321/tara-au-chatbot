@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tara website widget · demo and settings</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=2" />
+  <link rel="stylesheet" href="/widget-demo.css?v=1" />
+</head>
+<body>
+  <header class="site"><div class="wrap"><b class="mark">Sample Bank website</b>
+    <nav><a href="#">Accounts</a><a href="#">Deposits</a><a href="#">Cards</a><a href="#">Loans</a></nav></div></header>
+  <div class="wrap grid">
+    <section class="hero">
+      <p class="kicker">Demo page</p>
+      <h1>Tara on any website, with one line</h1>
+      <p>This page stands in for a bank's website. The chat button in the corner is Tara's widget: AU's web team pastes one
+        <code>&lt;script&gt;</code> tag and the button appears on every page. Change the settings on the right and press <b>Apply</b> to see it update. Then copy the snippet.</p>
+      <div class="tryrow"><span>Try:</span>
+        <button type="button" data-ask="What is the highest FD rate for senior citizens?">FD rate for seniors</button>
+        <button type="button" data-ask="Compare Prathama and Laksya credit card fees">Compare two cards</button>
+        <button type="button" data-ask="होम लोन के लिए कौन से दस्तावेज़ चाहिए?">Home loan documents (Hindi)</button>
+      </div>
+      <p class="hint">These buttons use <code>TaraWidget.ask("…")</code>, so a page can open Tara with a question (for example an "Ask about this card" link on a product page).</p>
+      <h2>How it works</h2>
+      <ul>
+        <li><b>One line to install.</b> No build step, no framework. Works on any site (plain HTML, WordPress, React, Angular).</li>
+        <li><b>Isolated.</b> Tara runs in its own frame from Tara's server, so the bank page's styles and scripts can't change the chat, and the chat can't read the page.</li>
+        <li><b>Light.</b> The widget script is small; Tara itself loads only when the customer opens the chat.</li>
+        <li><b>Branding and placement</b> from the snippet: colour, corner, title, greeting, button text, a one-time teaser, language, theme, voice on/off and which pages show it.</li>
+        <li><b>Only allowed sites.</b> In production Tara can be embedded only on the bank's own domains (<code>WIDGET_ALLOWED_ORIGINS</code>).</li>
+        <li><b>Accessible.</b> Keyboard and screen-reader friendly; Esc closes; full screen on phones.</li>
+      </ul>
+    </section>
+    <aside class="cfg">
+      <h2>Widget settings</h2>
+      <form id="cfg">
+        <label>Brand colour <input type="color" name="color" value="#5b2a86" /></label>
+        <label>Corner <select name="position"><option value="right">Bottom right</option><option value="left">Bottom left</option></select></label>
+        <label>Title <input name="title" value="Tara" maxlength="40" /></label>
+        <label>Subtitle <input name="subtitle" value="AU Small Finance Bank · AI assistant" maxlength="60" /></label>
+        <label>Button text <input name="label" value="Ask Tara" maxlength="30" placeholder="empty = icon only" /></label>
+        <label>Greeting <input name="greeting" value="" maxlength="120" placeholder="Tara's default greeting" /></label>
+        <label>Teaser (shown once after 4 s) <input name="teaser" value="Hi! Questions about FDs, cards or loans? Ask me." maxlength="120" /></label>
+        <label>Language <select name="lang"><option value="auto">Auto</option><option value="en">English</option><option value="hi">Hindi</option><option value="ta">Tamil</option><option value="te">Telugu</option><option value="bn">Bengali</option><option value="mr">Marathi</option></select></label>
+        <label>Theme <select name="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+        <label>Show only on pages <input name="pages" value="" placeholder="e.g. /loans,/cards (empty = all)" /></label>
+        <label class="check"><input type="checkbox" name="voice" checked /> Voice (mic and Listen)</label>
+        <button type="submit" class="primary">Apply</button>
+      </form>
+      <h2>Your snippet</h2>
+      <pre id="snippet"></pre>
+      <button type="button" id="copy">Copy snippet</button>
+    </aside>
+  </div>
+  <footer class="site-foot"><div class="wrap">Demo page for the Tara widget. Not a real bank website.</div></footer>
+  <script src="/widget.js?v=1" data-teaser="Hi! Questions about FDs, cards or loans? Ask me."></script>
+  <script src="/widget-demo.js?v=1"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 // Unit tests for the answer scorer (free, no database, no model): `node --test eval/score.test.ts`
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { score, productsFrom } from './score.ts';
+import { score, productsFrom, wrongProduct } from './score.ts';
 
 const P = productsFrom(['AU Zenith⁺ Credit Card', 'Vetta Credit Card', 'AU Value Savings Account', 'AU Maximum Current Account', 'AU Gold Loan', 'AU Gold Debit Card']);
 const src = [
@@ -44,4 +44,16 @@ test('type abbreviations (FD, NRI) are not product names', () => {
   const s2 = [{ title: 'Fixed Deposit Interest Rates', url: 'https://www.au.bank.in/interest-rates/fixed-deposit-interest-rates', text: '60 Months to 120 Months 6.75% 6.92%' }];
   const r = { answer: '**1. FD rate for 5 years**\n- Regular: **6.75% p.a.** (yield 6.92%) [1]', sources: s2, context: `[1] ${s2[0].title} (${s2[0].url})\n${s2[0].text}` };
   assert.equal(score({ id: 'f', cat: 't', kind: 'fact', q: 'FD rate for 5 years' }, r, P2).wrongProduct, false);
+});
+
+test('plural dictionary words in page titles are not product brands ("Features of Savings Account")', () => {
+  const P3 = productsFrom(['Features of Savings Account', 'AU Gold Loan']);
+  const ctx = '[1] Savings rates (https://www.au.bank.in/interest-rates/savings-account-interest-rates)\nINR 5 Lakhs to less than INR 10 Lakhs 3.50%\n[2] Features of Savings Account (https://www.au.bank.in/blogs/features-of-savings-account)\nKey features 3.50%';
+  const res = { context: ctx, sources: [] } as any;
+  assert.deepEqual(wrongProduct('### Key Features\n* Higher slabs: the slab rate above ₹5,00,000 is 3.50%', res, '', P3), []);
+});
+
+test('verbs from blog titles are not product brands ("How to Use Credit Card")', () => {
+  const P4 = productsFrom(['How to Use Credit Card Interest-Free Period?', 'Best Ways to Use Credit Card Rewards']);
+  assert.ok(!P4.some((p) => p.brand === 'use'));
 });

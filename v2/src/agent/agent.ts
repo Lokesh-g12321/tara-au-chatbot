@@ -8,9 +8,12 @@ import { search, indexVersion, type Hit } from '../retrieval/hybrid.ts';
 import { buildSystem, REMINDER, NO_EXCERPTS } from './prompt.ts';
 import { LANG_HINT, LANGS, detectRomanLang } from './lang.ts';
 import { splitAsks, searchAsks } from './asks.ts';
+import { rateFacts, savingsFacts } from './rate-facts.ts';
+import { loanFacts } from './loan-facts.ts';
 import { toolSpecs, toolGuide, runTool } from './tools.ts';
 import { maskPII } from '../safety/pii.ts';
 import { looksLikeInjection } from '../safety/guard.ts';
+import { isOffTopic, OFF_TOPIC_REPLY } from '../safety/scope.ts';
 import { check as verifyRaw } from '../safety/verify.ts';
 const verify = verifyRaw as (answer: string, o: { context: string; userText: string; sourceUrls: string[] }) => { figures: string[]; urls: string[] };
 import { log } from '../obs/log.ts';
@@ -66,6 +69,17 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     return;
   }
 
+  // ---- off-topic (poems, recipes, code, news): declined in code, no model call ----
+  if (isOffTopic(latest)) {
+    const done: Event = { done: true, ms: Date.now() - started, model: 'scope-check', tokens: 0, tools: [] };
+    send({ t: OFF_TOPIC_REPLY });
+    const msgId = await saveAnswer(convId!, [{ t: OFF_TOPIC_REPLY }, done], { traceId, offTopic: true });
+    if (input.debug) send({ debug: { query: null, asks: [], context: '', excerpts: [], tools: [] } });
+    send({ ...done, message: msgId });
+    inc('tara_answers_total', { outcome: 'off_topic' });
+    return;
+  }
+
   // ---- retrieval ----
   const nonLatin = /[^\x00-\x7F]/.test(latest), roman = lang === 'auto' ? detectRomanLang(latest) : null;
   const asks = nonLatin ? [] : splitAsks(latest);
@@ -83,8 +97,21 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     send({ sources: sources.map((s, n) => ({ n: n + 1, title: s.title, url: s.url })) });
     return sources.length;
   };
+  // FD/RD rate for a named tenure: the row is picked in code and put first (see rate-facts.ts)
+  let facts = nonLatin ? { block: '' } as Awaited<ReturnType<typeof rateFacts>> : await rateFacts(latest);
+  if (!nonLatin && !facts.block && userTurns.length > 1 && /senior|regular|what about|how about|and for|and if/i.test(latest)) facts = await rateFacts(userTurns.slice(-2).join('\n'));
+  if (!nonLatin && !facts.block) facts = await savingsFacts(latest);
+  if (!nonLatin && !facts.block) facts = await loanFacts(latest);
+  if (!nonLatin && !facts.block && userTurns.length > 1 && /loan/i.test(userTurns.slice(-2).join(' ')) && /\b(?:what|how) about|and for|and if|instead|\d+\s*(?:years?|yrs?|lakh|%)/i.test(latest)) facts = await loanFacts(userTurns.slice(-2).join('\n'));
+  // Questions in Indian languages (native script or Roman letters): the same official lookups, run on the English search query
+  if (!facts.block && rewritten && (nonLatin || roman)) {
+    facts = await rateFacts(rewritten);
+    if (!facts.block) facts = await savingsFacts(rewritten);
+    if (!facts.block) facts = await loanFacts(rewritten);
+  }
+  if (facts.source) { const n = addSource(facts.source); facts.block += `\nCite these as [${n}].`; }
   const context = sources.length
-    ? '\n\nAU website excerpts (from au.bank.in):\n' + sources.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.text}`).join('\n\n') + REMINDER
+    ? facts.block + '\n\nAU website excerpts (from au.bank.in):\n' + sources.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.text}`).join('\n\n') + REMINDER
     : NO_EXCERPTS;
   if (sources.length) send({ sources: sources.map((s, n) => ({ n: n + 1, title: s.title, url: s.url })) });
 
@@ -149,13 +176,52 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
   }
 
   // ---- grounding check: every figure / link must appear in the excerpts, tool results or the user's words ----
-  const clean = full.replace(/<think>[\s\S]*?<\/think>/g, '');
-  const v = verify(clean, { context: context + '\n' + toolText.join('\n') + sources.map((s) => s.text).join('\n'), userText: userTurns.join('\n'), sourceUrls: sources.map((s) => s.url) });
+  let clean = full.replace(/<think>[\s\S]*?<\/think>/g, '');
+  // citations that point at no excerpt ("[100]" when there are 7) are taken out, never shown
+  let shown = full.length; // characters of the answer currently on screen
+  const cited = fixCitations(clean, sources.length);
+  if (cited !== clean) { send({ retract: shown }); send({ t: cited }); clean = cited; shown = cited.length; }
+  // amounts written with spaces ("₹2 47 767", narrow or no-break spaces) are shown and checked in Indian comma format
+  const commas = clean.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
+  if (commas !== clean) { send({ retract: shown }); send({ t: commas }); clean = commas; shown = commas.length; }
+  const checkWith = () => ({ context: context + '\n' + toolText.join('\n') + sources.map((s) => s.text).join('\n'), userText: userTurns.join('\n'), sourceUrls: sources.map((s) => s.url) });
+  let v = verify(clean, checkWith());
+  // ---- auto-correct: a figure or link that is not in AU's pages never reaches the user unchallenged. The model gets one
+  // chance to correct or remove exactly those items; the corrected answer replaces the streamed one only if it checks out better.
+  let repaired = false;
+  if ((v.figures.length || v.urls.length) && !signal.aborted) {
+    send({ status: 'Double-checking figures against AU\'s pages…' });
+    const bad = [...v.figures, ...v.urls];
+    const fixed = await complete([...messages, { role: 'assistant', content: clean },
+      { role: 'user', content: `Check before this answer is shown: these figures or links are not in the AU excerpts, tool results or official contacts: ${bad.join(', ')}. Rewrite the complete answer. For each one, use the exact figure from the excerpts/tool results, or remove it and say you couldn't find it on AU's website. Do not add anything new; keep the rest, the citations and the blocks as they are. Output only the corrected answer.` }],
+      { purpose: 'repair', maxTokens: 3000, timeoutMs: 45000, traceId });
+    const text = fixed?.replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n').trim();
+    if (text && text.length > 40) {
+      const v2 = verify(text, checkWith());
+      if (v2.figures.length + v2.urls.length < bad.length) {
+        send({ retract: shown }); send({ t: text });
+        clean = text; v = v2; repaired = true;
+      }
+    }
+    inc('tara_repairs_total', { outcome: repaired ? 'fixed' : 'kept' });
+  }
+  // ---- strict mode: whatever still can't be found in AU's pages after the correction is taken out of the answer, never shown.
+  // List items, table rows and blocks holding such a figure go entirely; in prose only the sentence holding it goes.
+  let removed: string[] | undefined;
+  if (config.STRICT_FIGURES && (v.figures.length || v.urls.length)) {
+    const out = stripUnverified(clean, [...v.figures, ...v.urls]);
+    if (out !== clean) {
+      removed = [...v.figures, ...v.urls];
+      send({ retract: shown }); send({ t: out });
+      clean = out; shown = out.length; v = verify(clean, checkWith());
+      inc('tara_strict_removals_total');
+    }
+  }
   const unverified = v.figures.length || v.urls.length ? v : undefined;
   const ms = Date.now() - started;
   observe('tara_answer_ms', ms); inc('tara_answers_total', { outcome: unverified ? 'unverified' : 'ok' });
-  const done: Event = { done: true, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified };
-  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
+  const done: Event = { done: true, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified, repaired: repaired || undefined, removed };
+  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, repaired, removed, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
   if (input.debug) send({ debug: { query: rewritten, asks, context: context + '\n' + toolText.join('\n') + '\n' + sources.map((s) => s.text).join('\n'), excerpts: sources, tools: toolText } }); // test harness: everything the answer may use
   send({ ...done, message: msgId });
   log.info({ traceId, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified: !!unverified }, 'answer');
@@ -163,6 +229,34 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     CACHE.set(ck, { at: Date.now(), events: [{ sources: sources.map((s, n) => ({ n: n + 1, title: s.title, url: s.url })) }, { t: clean }, done] });
     if (CACHE.size > 500) CACHE.delete(CACHE.keys().next().value!);
   }
+}
+
+// "[3]" citations whose number has no excerpt are removed (outside ``` blocks, where [100] can be chart data).
+export function fixCitations(answer: string, max: number): string {
+  return answer.split(/(```[\s\S]*?```)/g).map((part) => part.startsWith('```') ? part
+    : part.replace(/\[(\d{1,3})\](?!\()/g, (m, n) => (+n >= 1 && +n <= max ? m : ''))).join('');
+}
+
+// Takes the given figures/links out of an answer: a list item, table row or ``` block holding one is dropped whole; in a paragraph,
+// only the sentence holding it. Ends with a note so the user knows something was left out and where to check.
+export function stripUnverified(answer: string, bad: string[]): string {
+  const has = (x: string) => bad.some((b) => x.includes(b));
+  const parts = answer.split(/(```[\s\S]*?```)/g);
+  let cut = false;
+  const kept = parts.map((part) => {
+    if (part.startsWith('```')) { if (!/^```(?:followups|calc|choices|eligibility)/.test(part) && has(part)) { cut = true; return ''; } return part; }
+    return part.split('\n').map((line) => {
+      if (!has(line)) return line;
+      cut = true;
+      if (/^\s*(?:[-*+]|\d+[.)]|\|)/.test(line)) return null;
+      const s = line.split(/(?<=[.!?])\s+(?=[A-Z*_(\[])/).filter((x) => !has(x)).join(' ');
+      return s.trim() && !/^[#>*\s]*$/.test(s) ? s : null;
+    }).filter((l) => l !== null).join('\n');
+  }).join('');
+  if (!cut) return answer;
+  const note = `_I couldn't confirm some details on AU's website, so I've left them out. For those, please check au.bank.in or call AU on 1800 1200 1200._`;
+  const body = kept.replace(/\n{3,}/g, '\n\n').trim(), tail = body.match(/\n*```followups[\s\S]*?```\s*$/);
+  return tail ? `${body.slice(0, tail.index).trim()}\n\n${note}\n\n${tail[0].trim()}` : `${body}\n\n${note}`;
 }
 
 async function saveAnswer(convId: string, events: Event[], meta: object): Promise<string> {

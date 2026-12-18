@@ -20,11 +20,13 @@ import { buildSystem, REMINDER, NO_EXCERPTS } from '../src/agent/prompt.ts';
 import { splitAsks, searchAsks } from '../src/agent/asks.ts';
 import { detectRomanLang } from '../src/agent/lang.ts';
 import { answerTurn } from '../src/agent/agent.ts';
+import { initFingerprints, fingerprint, ask } from './answers.ts';
 import { score, productsFrom, type Case } from './score.ts';
 
 const arg = (n: string, d = '') => (process.argv.find((a) => a.startsWith(`--${n}=`)) || `=${d}`).split('=').slice(1).join('=');
 const SETS = arg('sets', 'multi,250,100').split(',').filter(Boolean);
 const DRY = process.argv.includes('--dry');
+const ONLY = new Set(arg('only').split(',').filter(Boolean)); // --only=r-fd-7y,r-sen-20m: ask just these (others are still re-scored)
 const BUDGET = DRY ? 0 : Number(arg('budget', '20'));
 const GAP = Number(arg('gap', '20')) * 1000;
 const FILES: Record<string, string> = { multi: 'eval-cases-multi.cjs', 250: 'eval-cases-250.cjs', 100: 'eval-cases.cjs' };
@@ -36,31 +38,7 @@ await loadIndex();
 await loadToolData();
 const run = (await q(`insert into eval_runs default values returning id`)).rows[0].id as number;
 
-// ---- what every answer depends on, besides its own question and excerpts ----
-const CODE = sha(['src/agent/agent.ts', 'src/agent/tools.ts', 'src/agent/asks.ts', 'src/agent/lang.ts', 'src/llm/gateway.ts', 'src/safety/pii.ts', 'src/safety/guard.ts']
-  .map((f) => readFileSync(join(ROOT, f), 'utf8')).join('\n'));
-const RATES = (await q(`select md5(coalesce(string_agg(hash, ',' order by id), '')) h from rate_tables`)).rows[0].h;
-const GLOBAL = sha(JSON.stringify([CODE, RATES, config.LLM_MODEL, config.fallbacks, config.LLM_REWRITE_MODEL, toolGuide(), toolSpecs(), REMINDER, NO_EXCERPTS]));
-
-async function fingerprint(c: Case) {
-  const latest = c.q, nonLatin = /[^\x00-\x7F]/.test(latest), roman = detectRomanLang(latest);
-  const asks = nonLatin ? [] : splitAsks(latest);
-  const hits = asks.length > 1 ? await searchAsks(asks, search) : await search(latest, 5);
-  const system = buildSystem(latest, { nonEnglish: nonLatin || !!roman, multi: asks.length > 1 });
-  return sha(JSON.stringify([GLOBAL, c.history || [], latest, system, hits.map((h) => [h.url, h.text.slice(0, 1000)])]));
-}
-
-async function ask(c: Case) {
-  let answer = '', debug: any = {}, done: any = null, error: string | null = null;
-  await answerTurn({ messages: [...((c.history || []) as any), { role: 'user', content: c.q }], lang: 'auto', debug: true, evaluation: true }, (e: any) => {
-    if (typeof e.t === 'string') answer += e.t;
-    if (e.retract) answer = answer.slice(0, Math.max(0, answer.length - e.retract));
-    if (e.debug?.excerpts) debug = e.debug;
-    if (e.done) done = e;
-    if (e.error) error = e.error;
-  }, new AbortController().signal);
-  return { answer: answer.replace(/<think>[\s\S]*?<\/think>/g, '').trim(), debug, done, error };
-}
+await initFingerprints();
 
 // ---- 1. fingerprints (free) ----
 const cases: (Case & { set: string; fp: string })[] = [];
@@ -68,8 +46,8 @@ for (const set of SETS) for (const c of require(join(ROOT, 'eval', 'cases', FILE
 const saved = new Map((await q(`select distinct on (case_set, case_id) case_set, case_id, fingerprint from eval_results order by case_set, case_id, created_at desc`)).rows
   .map((r) => [`${r.case_set}/${r.case_id}`, r.fingerprint]));
 const current = new Set((await q(`select case_set || '/' || case_id || '/' || fingerprint k from eval_results`)).rows.map((r) => r.k));
-const todo = cases.filter((c) => !current.has(`${c.set}/${c.id}/${c.fp}`))
-  .sort((a, b) => Number(saved.has(`${a.set}/${a.id}`)) - Number(saved.has(`${b.set}/${b.id}`))); // never-answered first, then changed
+const todo = cases.filter((c) => !current.has(`${c.set}/${c.id}/${c.fp}`) && (!ONLY.size || ONLY.has(c.id)))
+  .sort((a, b) => SETS.indexOf(a.set) - SETS.indexOf(b.set) || Number(saved.has(`${a.set}/${a.id}`)) - Number(saved.has(`${b.set}/${b.id}`))); // sets in the order given, then never-answered first, then changed
 console.log(`${cases.length} test questions · ${cases.length - todo.length} unchanged (re-scored free) · ${todo.length} new or changed · budget ${BUDGET} model calls`);
 
 // ---- 2. answer new / changed questions, within budget ----

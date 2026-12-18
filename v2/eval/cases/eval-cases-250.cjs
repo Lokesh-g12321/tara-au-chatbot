@@ -35,7 +35,7 @@ module.exports = [
   F('rates', 'r-mp-sen', 'senior citizen monthly payout FD rate for 12 months 1 day to 15 months', '7\\.55'),
   F('rates', 'r-nc-15m', 'Non callable FD of 1.5 crore for 13 months, rate?', '7\\.20'),
   F('rates', 'r-sa-50k', 'I keep around 50,000 in savings. What interest will AU give?', '2\\.50?'),
-  F('rates', 'r-sa-10l', 'savings a/c with 10 lakh balance interest rate', '7(\\.00)?\\s*%'),
+  F('rates', 'r-sa-10l', 'savings a/c with 10 lakh balance interest rate', ['3\\.05|30,500', '6\\.50'], { searchExpect: ['6\\.50'] }), // answer: slab-wise blend (worked out in code); search: the page's slab rate
   F('rates', 'r-sa-big', 'What savings rate applies above 750 crore?', '4(\\.00)?\\s*%'),
   F('rates', 'r-rd-6m', 'Recurring deposit for 6 months, what interest', '5\\.25'),
   F('rates', 'r-rd-1y', '12 month RD rate?', '6\\.35'),

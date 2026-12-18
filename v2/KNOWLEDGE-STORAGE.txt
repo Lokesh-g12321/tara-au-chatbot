@@ -1,0 +1,157 @@
+TARA KNOWLEDGE BASE: HOW TO STORE AU's WEBSITE IN THE VECTOR DB CORRECTLY
+==========================================================================
+Written 17 Dec 2026 after a full audit of the vector DB against au.bank.in's sitemap.
+Follow this whenever the knowledge base is refreshed or rebuilt from scratch. Every rule below exists
+because breaking it caused (or would cause) a wrong or invented answer.
+
+
+1. WHAT IS STORED, AND WHERE
+----------------------------
+Database: Postgres 18 + pgvector, local port 5433 (sh scripts/db.sh start). Never use port 5432.
+
+  documents      one row per web page: url, title, source, cleaned text, content_hash, active, checked_at
+  chunks         retrieval sections of each page (~800 chars), with a 384-dim embedding
+                 (Xenova/multilingual-e5-small, input "title\ntext", 'passage' mode)
+  rate_tables    every table found on rate / product pages, parsed into columns + rows, VERSIONED by hash
+                 (a changed table gets a new row; the old one stays with its old last_seen date)
+  content_changes  log of page_added / page_changed / page_removed / table_changed
+
+Source kinds (from the URL, src/ingest/pages.ts sourceOf):
+  rates    /interest-rate(s)/...   the ONLY source of truth for interest figures
+  support  /support/... and root FAQ pages (/loans-faq, /term-deposits-faq, /faq/...)  how-to, service requests,
+           multi-product FAQs (no product-page search boost, so they don't crowd out the product asked about)
+  blog     /blogs/...              general banking articles; their figures are never AU's charges
+  product  everything else kept
+
+
+2. WHICH PAGES TO CRAWL (cross-check with the sitemap)
+------------------------------------------------------
+The sitemaps are the list of record:  https://www.au.bank.in/sitemap.xml  and  /blog-sitemap.xml
+(au.bank.in sits behind Cloudflare: curl / scripts get HTTP 403. Read them inside a Chrome tab.)
+
+Crawl:  personal-banking, business-banking, premium-banking, nri-banking, interest-rate(s), support, cards,
+        loan(s), service-fee, faq, investment, insurance-mutual-funds, netbanking, safe-banking,
+        digital-banking-units, aadhaar-services, au-salary-account, and these root pages that carry facts
+        customers ask about:
+          FAQs: term-deposits-faq, loans-faq, net-banking-and-mobile-banking-faq, faqs-for-au-fastag,
+                faqs-tds-on-cash-withdrawal, tds-on-cash-withdrawal-faq, faq/tax-collected-at-source-faqs,
+                au-bank-faqs-au-personal-corporate-netbanking
+          Charges: schedule-of-charges-for-fastag, schedule-of-charges-for-secured-business-loans,
+                schedule-of-mbl, charges-for-wheels-product, fincare-service-fee
+          Rates: interest-rate/supply-chain-finance, personal-banking/forex/forex-card-rates
+          Service: personal-banking/video-banking(+/new-customer), debit-card-services, emi-payment,
+                credit-cards-bill-payment, deceased-claim-settlement, report-unauthorised-transactions,
+                officially-valid-documents-for-kyc, link-pan-aadhaar, locker-agreements, safe-banking-tips,
+                pin-set-and-ib-registration-process, branch-locator, glossary, home-services, swadesh-banking,
+                family-banking-program, nri-po-box, complimentary-* and offers/* (card benefits), tnc/*
+          Who runs the bank: about-us, about-us/board-of-directors (MD & CEO pages),
+                about-us/senior-managerial-personnel/*, about-us/deputy-ceo
+Known to fail, and that is correct: 14 /support/contact-us/retail/... request pages (PIN set, UPI block,
+        mobile/email/address/DOB update, unfreeze, IB unblock, ...) redirect to vbsr.au.bank.in, and
+        personal-banking/forex/forex-card-rates redirects to sr.au.bank.in. Both are separate service apps with
+        no readable content ("Failed to fetch" in the crawl summary). Forex card rates change daily: Tara must send
+        people to the site for them, never quote one. /offers also fails to fetch.
+Skip:   campaign(s)/*, brand-campaign, apply-now/*, careers, events, investors/*, research/*, reports*,
+        sustainability*, thank-you / thankyou pages, consent forms, checksum pages, 404, reset-password,
+        sample-homepage, system-down. They are forms, marketing or filings and only add noise.
+
+Before every refresh, compare the database with the live sitemap:
+  - pages in the sitemap (and in scope) but not in documents  -> crawl them (list mode)
+  - pages in documents but no longer in the sitemap            -> a FULL crawl marks them inactive
+  - sitemap <lastmod> newer than documents.checked_at          -> re-crawl; rate pages change often
+    (FD / RD / Green FD rate pages changed on 15 Dec 2026, two days after the 13 Dec crawl)
+`node scripts/verify-knowledge.ts` does these checks (see section 6).
+
+
+3. HOW TO CRAWL
+---------------
+  cd ~/aureka/v2 && npm run crawl          starts tools/receiver.js on 127.0.0.1:5288, copies the crawler
+  open https://www.au.bank.in in Chrome, DevTools console, paste, choose a mode, Start
+     Full crawl       every in-scope page + all blogs (~2,900 pages, ~25 min)
+     Products & rates quick refresh of pages that carry rates, fees and limits
+     List             only the URLs in ~/aureka/data/crawl-list.json ([[url, "product"], ...])
+  Keep the tab open; when it says Done press "Retry N failed" once, then:
+  npm run crawl:apply                     applies the newest data/crawl-*.jsonl (needs its .done.json)
+
+Extraction rules (tools/crawl-in-tab.js; DO NOT change them casually: a different extraction changes every
+page's hash and re-embeds everything):
+  - product / support pages: the .detail-rte block, else <main> minus header, footer, nav, cookie, modal
+  - blogs: the block containing every .detail-rte, minus table of contents, ratings, share, related links
+  - headings -> "## ", list items -> "- ", table cells -> " | " (this is what the table parser reads)
+  - pages with under 200 characters of text are skipped (empty templates)
+
+
+4. CLEANING BEFORE CHUNKING (src/ingest/pages.ts prepare + stripBoilerplate)
+---------------------------------------------------------------------------
+Found in the 17 Dec audit: site-wide widgets were stored as if they were page content, on up to 400 of
+529 product pages (3.6% of all stored text). Repeated hundreds of times they win searches they should not
+and push the real section out of the top results. stripBoilerplate removes exactly these blocks:
+  "## National presence ... ## Sustained growth / balance sheet of over ₹1 lakh crore" promo
+  "View balance and transactions ... Download the app ... Apply Now" app strip
+  "## Not sure which product is right for you? ... Get support"
+  related-blog teasers  ("## / <title> / N min read / Mon DD, YYYY")
+  "Great things are best enjoyed together / Refer this account ... / Share"
+  "Try Saying Something / No results found" (empty search box)
+  the blog category list ("## Savings Account / 325 Articles", printed twice)
+  "Enter a valid mobile number"
+  "On clicking the link you will be leaving AU small Finance Bank ... Proceed" (third-party exit notice)
+  "Quick links / Claim / Renewal / Add-on insurance" (insurance pages)
+If the site adds a new widget: find it with the "repeated chunk starts" query in section 6, add an EXACT
+pattern to stripBoilerplate (never a loose one that could eat real text), check the removed lines on a few
+pages, then rebuild (section 5).
+Odd spaces: non-breaking spaces (\u00a0) and zero-width spaces are turned into plain spaces first. A crawl that
+kept them (17 Dec, crawler pasted through a tool that dropped the \u00a0 from its regex) made 5 rate tables
+look "changed" although no figure had changed, and broke exact text matching. prepare() now does this itself.
+Also kept from before: "[email protected]" (Cloudflare email masking) is
+replaced by "(email address shown on au.bank.in)" so the model never repeats it.
+
+Chunking (src/retrieval/lexical.ts chunkPage): split on "## " headings, pack sections up to ~900 chars,
+hard-split anything over 1,400 on a line break, drop pieces under 80 chars. Identical sections reachable at two
+URLs are stored once (first 400 chars compared).
+
+
+5. REBUILD FROM SCRATCH (empty database)
+----------------------------------------
+  1. sh scripts/db.sh start && node src/db/migrate.ts      (tables, pgvector, indexes)
+  2. Full crawl (section 3) -> data/crawl-YYYY-MM-DD-HHMM.jsonl
+  3. List crawl of the extra root pages in section 2 (they are outside the full crawl's KEEP list)
+  4. node src/ingest/run.ts <full crawl file> --full        then   node src/ingest/run.ts <list crawl file>
+     (run.ts embeds every new chunk; ~15k chunks take a few minutes on the Mac)
+  5. node scripts/verify-knowledge.ts                       must print no FAIL lines
+  6. npm test && node eval/search-eval.ts                    search must still find the expected pages
+  7. restart Tara (or POST /api/admin/reload)
+  8. hosted copy (Neon, for Vercel): scripts/copy-knowledge.sh "<DATABASE_URL>" --replace
+Re-cleaning without re-crawling (after changing stripBoilerplate): node scripts/rechunk.ts
+  re-prepares every stored page from documents.text, replaces its chunks only where they changed, embeds them.
+
+Never:
+  - ingest two different crawls of the same page in one run expecting the newest to win
+    (ingestPages keeps the LONGEST copy per URL); apply crawls one at a time, oldest first
+  - use --full with a partial crawl (it would deactivate every page the crawl skipped);
+    crawl:apply only allows --full for a finished full crawl covering >= 90% of current pages
+  - delete old rate_tables rows by hand: code must read only the latest version
+    (last_seen = max(last_seen) for that url). tools.ts and loan-facts.ts both do this; any new code that
+    reads rate_tables must too, or a changed rate shows next to the old one
+  - edit chunks in SQL: change the crawl or the cleaning, then re-ingest, so the content_hash stays truthful
+
+
+6. CHECKS AFTER EVERY REFRESH (node scripts/verify-knowledge.ts)
+---------------------------------------------------------------
+  - every chunk has an embedding; no chunks of inactive pages
+  - no chunk shorter than 80 or longer than 1,400 chars
+  - no repeated chunk start shared by more than 8 pages (= an unremoved widget)
+  - no "[email protected]", "Loading...", "Page not found", "Try Saying Something" text
+  - rate pages: every /interest-rate(s)/ page has at least one parsed table; print each table's effective date
+  - sitemap coverage (with a sitemap file): in-scope URLs missing from documents, and pages older than lastmod
+  - pages not re-checked for 14+ days (checked_at)
+Then the answer tests: node eval/hallucination.ts --sets=100,multi,250 and node eval/rag/rag-eval.ts --judge
+(answers are re-done automatically, because the knowledge base is part of each answer's fingerprint).
+
+
+7. ANSWER-SIDE SAFEGUARDS THAT DEPEND ON THE STORE
+-------------------------------------------------
+  - FD / RD / savings figures come from rate_tables via code (rate-facts.ts, tools.ts), not from the model
+  - loan rates, fees and EMI from rate_tables via loan-facts.ts
+  - src/safety/verify.ts checks every %, ₹ amount, phone number, time and link in an answer against the
+    retrieved text; STRICT_FIGURES=1 removes anything it cannot find. If the store is stale, correct new
+    figures get removed and old ones pass: keeping the store fresh is part of hallucination control.
