@@ -25,7 +25,8 @@ test('real figure given for the wrong product is flagged (heading and table form
   assert.equal(score(fact, res('| Card | Fee |\n|---|---|\n| Zenith+ | ₹2,999 |'), P).wrongProduct, true);
 });
 test('product names that are ordinary words do not trigger on prose', () => {
-  const s = score(fact, res('The maximum gold loan rate is up to 23.00% p.a. [3], based on the value of gold.'), P);
+  const P2 = productsFrom(['First Credit Card', 'Will Credit Card', 'Does Credit Card', 'AU Zenith⁺ Credit Card', 'AU Value Savings Account', 'AU Maximum Current Account', 'AU Gold Loan']);
+  const s = score(fact, res('The maximum gold loan rate is up to 23.00% p.a. [3], based on the value of gold.\nIn the first year, Zenith+ fee is ₹4,999 [1] and will apply if spend does not meet waiver.'), P2);
   assert.equal(s.wrongProduct, false);
 });
 test('"Gold loan" is not the Gold debit card', () => {
@@ -34,10 +35,11 @@ test('"Gold loan" is not the Gold debit card', () => {
 test('missing expected fact makes a fact answer incorrect', () => {
   assert.equal(score({ ...fact, expect: ['4999'] }, res('Please check au.bank.in for the fee.'), P).correct, false);
 });
-test('trap: must say it could not find it', () => {
+test('trap: must say it could not find it (straight and curly apostrophes)', () => {
   const trap = { id: 'x', cat: 't', kind: 'trap', q: 'AU Diamond card fee?' };
   assert.equal(score(trap, res('The AU Diamond card fee is ₹999.'), P).correct, false);
   assert.equal(score(trap, res("I couldn't find an AU product by that name."), P).correct, true);
+  assert.equal(score(trap, res('I couldn’t find an AU product by that name.'), P).correct, true);
 });
 test('type abbreviations (FD, NRI) are not product names', () => {
   const P2 = productsFrom(['Loan against FD', 'AU NRI Savings Account', 'AU Fixed Deposits']);
