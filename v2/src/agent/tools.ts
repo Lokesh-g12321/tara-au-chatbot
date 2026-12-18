@@ -39,22 +39,54 @@ const inRange = (label: string, months: number) => { const r = tenureRange(label
 // The official rate row for a deposit tenure. FD: senior citizens have their own table; RD: a senior column.
 // Rate tables are versioned. Only the tables saved in a page's latest crawl count (all tables of one page are saved
 // together, so they share last_seen); older versions stay for audit. Needed because AU puts the date in some headings.
-async function depositRate(type: 'fd' | 'rd', months: number, senior: boolean) {
+export type FdVariant = 'regular' | 'noncallable' | 'monthly';
+async function depositTable(type: 'fd' | 'rd', senior: boolean, variant: FdVariant) {
   const product = type === 'fd' ? 'fixed_deposit' : 'recurring_deposits';
   const tables = (await q(`select distinct on (heading) url, heading, effective, columns, rows from rate_tables
     where product = $1 and url ~ '/interest-rates?/' and last_seen = (select max(r2.last_seen) from rate_tables r2 where r2.url = rate_tables.url) order by heading, last_seen desc`, [product])).rows;
   const t = type === 'fd'
-    ? tables.find((x) => (senior ? /senior/i : /^1\.a\)|domestic/i).test(x.heading) && !/monthly|non-callable/i.test(x.heading))
+    ? variant === 'noncallable' ? tables.find((x) => /non-callable/i.test(x.heading))
+      : variant === 'monthly' ? tables.find((x) => /monthly/i.test(x.heading) && !/senior/i.test(x.heading))
+      : tables.find((x) => (senior ? /senior/i : /^1\.a\)|domestic/i).test(x.heading) && !/monthly|non-callable/i.test(x.heading))
     : tables[0];
-  if (!t) return null;
+  return t ? { t, col: type === 'rd' && senior ? t.columns.findIndex((c: string) => /senior/i.test(c)) : 1 } : null;
+}
+export async function depositRate(type: 'fd' | 'rd', months: number, senior: boolean, variant: FdVariant = 'regular') {
+  const found = await depositTable(type, senior, variant);
+  if (!found) return null;
+  const { t } = found;
   const row: string[] | undefined = t.rows.find((r: string[]) => inRange(r[0], months));
   if (!row) return null;
-  const col = type === 'rd' && senior ? t.columns.findIndex((c: string) => /senior/i.test(c)) : 1;
+  const col = found.col;
   const rate = parseFloat(row[col > 0 ? col : 1]);
   if (!isFinite(rate)) return null;
   return { rate, row: row.join(' | '), heading: t.heading, effective: t.effective, url: t.url, text: [t.columns.join(' | '), row.join(' | ')].join('\n') };
 }
+// The highest rate in a deposit table and the tenure rows that pay it ("highest FD rate for seniors").
+export async function depositTop(type: 'fd' | 'rd', senior: boolean) {
+  const found = await depositTable(type, senior, 'regular');
+  if (!found) return null;
+  const { t } = found, col = found.col > 0 ? found.col : 1;
+  const rated = t.rows.map((r: string[]) => ({ r, rate: parseFloat(r[col]) })).filter((x: { rate: number }) => isFinite(x.rate));
+  if (!rated.length) return null;
+  const rate = Math.max(...rated.map((x: { rate: number }) => x.rate));
+  return { rate, rows: rated.filter((x: { rate: number }) => x.rate === rate).map((x: { r: string[] }) => x.r[0]), heading: t.heading, effective: t.effective, url: t.url,
+    text: [t.columns.join(' | '), ...t.rows.map((r: string[]) => r.join(' | '))].join('\n') };
+}
 const inr = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
+// Deposit maths, shared by the calculate tool and the rate lookup (rate-facts.ts), so both always give the same amount.
+// FD: AU FD terms (note 11 under the FD rate tables): interest compounds on an anniversary basis, i.e. yearly; a part year
+// earns simple interest. RD: quarterly compounding on each instalment.
+export function fdMaturity(amount: number, ratePct: number, years: number) {
+  const r = ratePct / 100, whole = Math.floor(years + 1e-9), part = years - whole;
+  return amount * (1 + r) ** whole * (1 + r * part);
+}
+export function rdMaturity(monthly: number, ratePct: number, months: number) {
+  const r = ratePct / 100; let m = 0;
+  for (let i = 0; i < months; i++) m += monthly * (1 + r / 4) ** (4 * (months - i) / 12);
+  return m;
+}
+export { inr };
 
 export const TOOLS = [
   tool({
@@ -114,14 +146,11 @@ export const TOOLS = [
         return { ...used, emi: inr(emi), total_interest: inr(emi * months - a.amount), total_payment: inr(emi * months), months, note: 'Indicative; the bank sanction letter is final.' };
       }
       if (a.type === 'fd') {
-        // AU FD terms (note 11 under the FD rate tables): interest compounds on an anniversary basis, i.e. yearly;
-        // a part year earns simple interest.
-        const whole = Math.floor(a.years), part = a.years - whole;
-        const maturity = a.amount * (1 + r) ** whole * (1 + r * part);
+        const maturity = fdMaturity(a.amount, rate, a.years);
         return { ...used, maturity: inr(maturity), interest: inr(maturity - a.amount), compounding: 'yearly (anniversary basis, per AU FD terms)', note: 'Before TDS; indicative.' };
       }
       if (a.type === 'rd') {
-        let m = 0; for (let i = 0; i < months; i++) m += a.amount * (1 + r / 4) ** (4 * (months - i) / 12);
+        const m = rdMaturity(a.amount, rate, months);
         return { ...used, maturity: inr(m), deposited: inr(a.amount * months), interest: inr(m - a.amount * months), note: 'Indicative, quarterly compounding.' };
       }
       const i = r / 12, fv = a.amount * (((1 + i) ** months - 1) / i) * (1 + i);

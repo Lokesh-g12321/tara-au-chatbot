@@ -23,19 +23,26 @@ export function splitAsks(text: string): string[] {
   }
   return parts.filter((t) => t.split(/\s+/).length >= 3);
 }
-// The product an implied part is about: the nearest earlier part that names one ("Gold loan rate, LTV, processing charges").
+// The product an implied part is about: the nearest earlier part that names one ("Gold loan rate, LTV, processing charges"),
+// else the nearest later one ("What is the minimum amount and lock-in for the tax saving FD?").
 function subjectOf(asks: string[], i: number): string {
-  for (let j = i - 1; j >= 0; j--) {
-    // just the product names, each with the word before it ("Kids account", "debit card", "Gold loan"), not the whole question
-    const names = [...asks[j].matchAll(new RegExp(`(?:[\\w+]+\\s+)?${PRODUCT_RE.source.replace(/^\\b/, '\\b')}`, 'gi'))].map((m) => m[0]);
+  const order = [...asks.keys()].slice(0, i).reverse().concat([...asks.keys()].slice(i + 1)); // nearest earlier first, then later ones
+  for (const j of order) {
+    // just the product names, each with up to two words before it ("Kids account", "tax saving FD", "Gold loan"), not the whole question
+    const names = [...asks[j].matchAll(new RegExp(`(?:[\\w+]+\\s+){0,2}${PRODUCT_RE.source.replace(/^\\b/, '\\b')}`, 'gi'))].map((m) => m[0]);
     if (names.length) return names.join(' ');
   }
-  return asks[i - 1];
+  return asks[i - 1] ?? asks[i + 1] ?? '';
 }
+// Words about the answer's form ("compare them in a chart", "in a table") help the answer, not the search: they pull in the wrong sections.
+const FORM_TAIL = /\s*\b(?:and\s+)?(?:(?:please\s+)?(?:compare|show|give|make|put|display|draw|plot)\b[^,;]*?\b(?:charts?|graphs?|tables?|lists?|bullets?|points?)|compare (?:them|both|it|these|those)|in (?:a |an )?(?:charts?|graphs?|tables?|lists?|bullets?|points?))\b.*$/i;
+// "Laksya card fee": AU titles these sections "Fees & Charges" / "annual fee" / "joining fee", so a bare "fee" also searches those words.
+const FEE_WORDS = (a: string) => (/\b(?:fees?|charges?)\b/i.test(a) && !/\b(?:annual|joining|processing|late|foreclosure|prepayment)\b/i.test(a) ? ' annual joining fees charges' : '');
+export const searchText = (a: string) => { const t = a.replace(FORM_TAIL, '').trim() || a; return t + FEE_WORDS(t); };
 // One search per ask, merged turn by turn, so a second or third question isn't crowded out by the first.
 export async function searchAsks<H extends { url: string; text: string }>(asks: string[], search: (q: string, k: number) => Promise<H[]>, extra = ''): Promise<H[]> {
   // "does it have", "what is the max tenure": a short part or one with a pronoun is searched with the part before it
-  const lists = await Promise.all(asks.map((a, i) => search((i && (/\b(?:it|its|this|that|they|them|these|those|same)\b/i.test(a) || !PRODUCT_RE.test(a)) ? subjectOf(asks, i) + ' ' : '') + a + extra, 3))), out: H[] = [];
+  const lists = await Promise.all(asks.map((a, i) => search(((i && /\b(?:it|its|this|that|they|them|these|those|same)\b/i.test(a)) || !PRODUCT_RE.test(a) ? subjectOf(asks, i) + ' ' : '') + searchText(a) + extra, 3))), out: H[] = [];
   for (let i = 0; i < 3; i++) for (const l of lists) {
     const h = l[i]; if (h && !out.some((o) => o.url === h.url && o.text === h.text)) out.push(h);
   }

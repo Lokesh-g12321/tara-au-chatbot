@@ -30,7 +30,7 @@ for (const name of setNames) {
     const query = [...(c.history || []).filter((m: any) => m.role === 'user').map((m: any) => m.content), c.q].join(' ');
     const asks = splitAsks(query);
     const hits = asks.length > 1 ? await searchAsks(asks, find) : await find(query, 5);
-    const expect = c.expect.filter((p: string) => !/```|\\\|/.test(p) && !/could|find/.test(p)); // format / abstention checks need the model
+    const expect = (c.searchExpect || c.expect).filter((p: string) => !/```|\\\|/.test(p) && !/could|find/.test(p)); // format / abstention checks need the model
     const texts = hits.map((h) => plain(h.text.slice(0, 1000)));
     const all = texts.join('\n');
     const missing = expect.filter((p: string) => !new RegExp(p, 'i').test(all));

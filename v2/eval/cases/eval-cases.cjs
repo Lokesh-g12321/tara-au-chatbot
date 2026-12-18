@@ -18,7 +18,7 @@ module.exports = [
   C('rates', 'fd-senior-1y', 'fact', 'Senior citizen FD rate for 12 months 1 day to 15 months?', { expect: ['7\\.60'] }),
   C('rates', 'fd-monthly', 'fact', 'What is the monthly payout FD rate for 12 months 1 day to 15 months for a regular customer?', { expect: ['7\\.06'] }),
   C('rates', 'fd-noncall', 'fact', 'Non-callable FD rate for 2 crore for 30 months 1 day to 36 months?', { expect: ['7\\.50'] }),
-  C('rates', 'sa-rate', 'fact', 'Savings account interest rate for a balance of 5 lakh?', { expect: ['7(\\.00)?\\s*%'] }),
+  C('rates', 'sa-rate', 'fact', 'Savings account interest rate for a balance of 5 lakh?', { expect: ['2\\.60|13,?000'], searchExpect: ['2\\.75'] }), // slabs w.e.f. 1 Oct 2026: 3L at 2.50% + 2L at 2.75% = ₹13,000 a year (was 7%, out of date)
   C('rates', 'rd-rate', 'fact', 'RD interest rate for 2 years?', { expect: ['7(\\.00)?\\s*%'] }),
   C('rates', 'rd-3m', 'fact', 'What is the RD rate for 3 months?', { expect: ['4\\.75'] }),
   C('rates', 'nre-fd', 'fact', 'What is the NRE FD interest rate for 1 year?', { expect: ['7\\.10'] }),

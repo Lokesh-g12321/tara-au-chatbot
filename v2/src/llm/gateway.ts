@@ -18,7 +18,9 @@ export type StreamEvent =
 
 const IS_GROQ = config.LLM_BASE_URL.includes('groq.com');
 // Provider switches that keep the model's private reasoning out of the answer.
-const modelOpts = (m: string) => !IS_GROQ ? {} : m.startsWith('openai/gpt-oss') ? { include_reasoning: false, reasoning_effort: 'low' }
+const isGemini = (m: string) => m.startsWith('gemini-');
+const isOpenRouter = (m: string) => m.endsWith(':free');
+const modelOpts = (m: string) => isGemini(m) ? { reasoning_effort: 'low' } : isOpenRouter(m) ? { reasoning: { effort: 'low', exclude: true } } : !IS_GROQ ? {} : m.startsWith('openai/gpt-oss') ? { include_reasoning: false, reasoning_effort: 'low' }
   : /qwen|deepseek/i.test(m) ? { reasoning_format: 'hidden' } : {};
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -30,9 +32,13 @@ async function record(purpose: string, model: string, ok: boolean, status: numbe
 }
 
 function post(model: string, body: object, signal?: AbortSignal) {
-  return fetch(`${config.LLM_BASE_URL}/chat/completions`, {
+  // provider by model name: gemini-* -> Google, *:free -> OpenRouter, anything else -> LLM_BASE_URL (Groq)
+  const [base, key] = isGemini(model) ? [config.GEMINI_BASE_URL, config.GEMINI_API_KEY]
+    : isOpenRouter(model) ? [config.OPENROUTER_BASE_URL, config.OPENROUTER_API_KEY] : [config.LLM_BASE_URL, config.LLM_API_KEY];
+  if (!key) return Promise.resolve(new Response(`no API key for ${model}`, { status: 503 }));
+  return fetch(`${base}/chat/completions`, {
     method: 'POST', signal,
-    headers: { Authorization: `Bearer ${config.LLM_API_KEY}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, ...modelOpts(model), ...body }),
   });
 }
@@ -56,7 +62,7 @@ async function open(models: string[], body: object, opts: { purpose: string; sig
       // 429 rate limit, 413 over the per-minute token budget, 5xx outage: try the next model; other errors are bugs
       if (r.status !== 429 && r.status !== 413 && r.status < 500) throw new Error(`model ${model} error ${r.status}: ${text.slice(0, 200)}`);
       const retryAfter = Number(r.headers.get('retry-after')) || parseFloat(r.headers.get('x-ratelimit-reset-tokens') || '') || 5;
-      if (/tokens per day|requests per day|\(TPD\)|\(RPD\)/i.test(text)) { openUntil.set(model, Date.now() + Math.max(retryAfter, 60) * 1000); continue; } // daily cap: skip, don't wait
+      if (/tokens per day|requests per day|\(TPD\)|\(RPD\)|PerDay|free-models-per-day/i.test(text)) { openUntil.set(model, Date.now() + Math.max(retryAfter, 60) * 1000); continue; } // daily cap: skip, don't wait
       wait = Math.max(wait, retryAfter);
       log.warn({ model, status: r.status, why: text.match(/"message":"([^"]{0,160})/)?.[1] }, 'model unavailable, trying next');
     }
@@ -75,6 +81,7 @@ export async function* chatStream(messages: Msg[], opts: { purpose: string; tool
   const dec = new TextDecoder();
   let buf = '', usage: any = null;
   const calls: Record<number, ToolCall> = {};
+  let last = 0;
   for await (const chunk of r.body as any as AsyncIterable<Uint8Array>) {
     buf += dec.decode(chunk, { stream: true });
     const lines = buf.split('\n'); buf = lines.pop()!;
@@ -86,7 +93,11 @@ export async function* chatStream(messages: Msg[], opts: { purpose: string; tool
       const d = j.choices?.[0]?.delta;
       if (d?.content) yield { type: 'text', text: d.content };
       for (const tc of d?.tool_calls || []) {
-        const c = (calls[tc.index ?? 0] ??= { id: tc.id || `call_${tc.index ?? 0}`, type: 'function', function: { name: '', arguments: '' } });
+        // Some providers (Gemini) send each parallel call whole with its own id but no distinct index: a new id starts a new call.
+        let i = tc.index ?? last;
+        if (tc.id && calls[i] && calls[i].id !== tc.id && calls[i].function.name) i = Math.max(-1, ...Object.keys(calls).map(Number)) + 1;
+        last = i;
+        const c = (calls[i] ??= { id: tc.id || `call_${i}`, type: 'function', function: { name: '', arguments: '' } });
         if (tc.id) c.id = tc.id;
         if (tc.function?.name) c.function.name += tc.function.name;
         if (tc.function?.arguments) c.function.arguments += tc.function.arguments;

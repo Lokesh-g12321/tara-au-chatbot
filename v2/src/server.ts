@@ -10,6 +10,7 @@ import { pool, q } from './db/pool.ts';
 import { log } from './obs/log.ts';
 import { render as metrics, inc } from './obs/metrics.ts';
 import { loadIndex, stats, indexVersion } from './retrieval/hybrid.ts';
+import { benchmarkReport } from './obs/report.ts';
 import { warmEmbedder } from './retrieval/embed.ts';
 import { loadToolData } from './agent/tools.ts';
 import { answerTurn, LANGS } from './agent/agent.ts';
@@ -21,7 +22,7 @@ const app = Fastify({ loggerInstance: log, bodyLimit: 100_000, trustProxy: true,
 await app.register(helmet, {
   contentSecurityPolicy: { directives: {
     defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-    connectSrc: ["'self'"], frameSrc: ['https://maps.google.com', 'https://www.google.com'], mediaSrc: ["'self'", 'blob:'],
+    connectSrc: ["'self'"], frameSrc: ["'self'", 'https://maps.google.com', 'https://www.google.com'], mediaSrc: ["'self'", 'blob:'],
   } },
   crossOriginEmbedderPolicy: false,
 });
@@ -43,6 +44,23 @@ function limited(req: FastifyRequest, max = config.RATE_LIMIT_PER_MIN): boolean 
 
 // Review / prototype deployments should not show up in search engines.
 app.addHook('onSend', async (_req, reply) => { reply.header('X-Robots-Tag', 'noindex, nofollow'); });
+
+// ---- website widget (public/widget.js) ----
+// Only the chat page may be shown inside another site (in the widget's iframe), and only on WIDGET_ALLOWED_ORIGINS;
+// admin pages and everything else keep helmet's same-origin framing rule. widget.js itself may be loaded by any site.
+const embedders = config.WIDGET_ALLOWED_ORIGINS.split(/[\s,]+/).filter(Boolean);
+app.addHook('onSend', async (req, reply, payload) => {
+  const path = req.url.split('?')[0];
+  if (path === '/' || path === '/index.html') {
+    const csp = String(reply.getHeader('content-security-policy') || '');
+    reply.header('content-security-policy', csp.replace(/frame-ancestors [^;]*/, `frame-ancestors 'self' ${embedders.join(' ')}`));
+    reply.removeHeader('x-frame-options');
+  } else if (path === '/widget.js' || path === '/icon.svg') {
+    reply.header('cross-origin-resource-policy', 'cross-origin');
+    reply.header('cache-control', 'public, max-age=300'); // short: sites pick up widget fixes within minutes
+  }
+  return payload;
+});
 
 const isAdmin = (req: FastifyRequest) => config.ADMIN_TOKEN ? req.headers.authorization === `Bearer ${config.ADMIN_TOKEN}` : ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip);
 
@@ -141,6 +159,9 @@ app.post('/api/admin/reload', async (req, reply) => {
 });
 
 app.get('/admin', async (req, reply) => (isAdmin(req) ? reply.sendFile('admin.html') : reply.code(403).send('Admin only')));
+// requirements checklist + benchmark results (built from saved test data; no model calls)
+app.get('/api/admin/report', async (req, reply) => (isAdmin(req) ? benchmarkReport() : reply.code(403).send({ error: 'forbidden' })));
+app.get('/admin/report', async (req, reply) => (isAdmin(req) ? reply.sendFile('admin-report.html') : reply.code(403).send('Admin only')));
 
 // ---- start & graceful shutdown ----
 // Content version: changes whenever a crawl adds, changes or removes pages or rate tables. Every server copy checks it,

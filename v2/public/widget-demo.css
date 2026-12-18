@@ -1,0 +1,23 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2430; background: #f6f7f9; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+.site { background: #fff; border-bottom: 1px solid #e5e7eb; } .site .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+.mark { font-size: 17px; color: #374151; } nav a { margin-left: 22px; color: #4b5563; text-decoration: none; font-size: 14px; }
+.grid { display: grid; grid-template-columns: 1fr 340px; gap: 32px; padding-top: 36px; padding-bottom: 140px; }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+.kicker { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: #6b7280; margin: 0; }
+h1 { font-size: 32px; line-height: 1.2; margin: 6px 0 12px; } h2 { font-size: 17px; margin: 28px 0 10px; }
+code { background: #eceef2; padding: 1px 6px; border-radius: 5px; font-size: 13px; }
+.tryrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0 6px; } .tryrow span { color: #6b7280; font-size: 14px; }
+.tryrow button, #copy { border: 1px solid #d1d5db; background: #fff; border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
+.tryrow button:hover, #copy:hover { border-color: #9ca3af; }
+.hint { color: #6b7280; font-size: 13px; } ul { padding-left: 20px; } li { margin: 6px 0; }
+.cfg { background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 4px 18px 18px; align-self: start; }
+.cfg h2 { margin-top: 16px; }
+#cfg label { display: block; font-size: 13px; color: #4b5563; margin: 10px 0; }
+#cfg input:not([type=checkbox]):not([type=color]), #cfg select { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; font-size: 14px; }
+#cfg input[type=color] { display: block; margin-top: 4px; width: 56px; height: 32px; border: 1px solid #d1d5db; border-radius: 8px; padding: 2px; }
+#cfg .check { display: flex; gap: 8px; align-items: center; }
+.primary { margin-top: 6px; width: 100%; padding: 9px; border: 0; border-radius: 9px; background: #1f2430; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+pre { white-space: pre-wrap; word-break: break-all; background: #111827; color: #e5e7eb; padding: 12px; border-radius: 10px; font-size: 12px; margin: 0 0 10px; }
+.site-foot { color: #9ca3af; font-size: 13px; padding: 20px 0; border-top: 1px solid #e5e7eb; background: #fff; }

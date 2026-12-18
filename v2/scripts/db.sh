@@ -1,6 +1,8 @@
 #!/bin/sh
 # Local Postgres 18 + pgvector for development, isolated in ./.pgdata on port 5433 (does not touch any other Postgres).
 # Production uses a managed Postgres with pgvector (see docker-compose.yml / README).
+# Postgres 18 on macOS refuses to start without a valid locale (launchd sets none).
+export LC_ALL="${LC_ALL:-en_US.UTF-8}" LANG="${LANG:-en_US.UTF-8}"
 PG=/opt/homebrew/opt/postgresql@18/bin
 DIR="$(cd "$(dirname "$0")/.." && pwd)/.pgdata"
 PORT=${PGPORT:-5433}

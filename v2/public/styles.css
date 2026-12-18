@@ -525,3 +525,10 @@ button .ico, a .ico, .pending .ico, .tool-step .ico, .ns-title .ico, .ct .ico, .
 .feedback button { display: inline-grid; place-items: center; color: var(--muted); } .feedback button.on { color: var(--accent); }
 a.ct-wa .ico { color: #1fa855; } [data-theme="dark"] a.ct-wa .ico { color: #4ade80; }
 .calc-out > .chart > svg:not(.ico) { max-height: 260px; margin: 0 auto; }
+
+/* Embedded through widget.js: the widget draws its own header; tighter spacing for a ~400px panel */
+.embed .top { display: none; }
+.embed .welcome h1 { font-size: 20px; }
+.embed .welcome p { font-size: 14px; }
+.embed .disclaimer { font-size: 11px; }
+.novoice #mic, .novoice .tts { display: none !important; }

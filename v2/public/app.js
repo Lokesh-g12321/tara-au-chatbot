@@ -221,6 +221,34 @@
     }
   }
 
+  // ---------- Voice replies (browser speech synthesis): "Listen" on every answer; a question asked by voice is answered aloud ----------
+  // Visual blocks, tables, links and citation numbers are left out of the spoken text; long answers are read sentence by sentence
+  // (Chrome stops a single long utterance after about 15 seconds). The voice is picked from the answer's script, so a Telugu
+  // answer is read by a Telugu voice; if the device has no voice for that language, the button says so instead of mispronouncing it.
+  const TTS = window.speechSynthesis;
+  // What to read and how (phone numbers digit by digit, ₹ amounts in lakh/crore, % , codes spelled, tables/charts not read): see speech.js
+  let speaking = null, ttsRun = 0; // the Listen button of the answer being read; run ids ignore late events from cancelled speech
+  function stopSpeaking() { ttsRun++; if (TTS) TTS.cancel(); if (speaking) { speaking.innerHTML = `${I('volume', { size: 14 })} Listen`; speaking = null; } }
+  function speak(text, btn) {
+    if (!TTS) return false;
+    stopSpeaking();
+    const { lang, parts } = window.TaraSpeech ? TaraSpeech.utterances(tidy(text, false)) : { lang: 'en-IN', parts: [tidy(text, false)] };
+    if (!parts.length) return false;
+    const voices = TTS.getVoices(), base = lang.slice(0, 2);
+    const voice = voices.find((v) => v.lang === lang) || voices.find((v) => v.lang.replace('_', '-').startsWith(base));
+    if (!voice && base !== 'en' && voices.length) { if (btn) btn.title = 'No voice for this language on this device'; return false; }
+    const id = ttsRun;
+    parts.forEach((s, i) => {
+      const u = new SpeechSynthesisUtterance(s.trim()); u.lang = lang; if (voice) u.voice = voice; u.rate = 1;
+      if (i === parts.length - 1) u.onend = u.onerror = () => { if (id === ttsRun && speaking === btn) stopSpeaking(); };
+      TTS.speak(u);
+    });
+    if (btn) { speaking = btn; btn.innerHTML = `${I('stopSq', { size: 14 })} Stop`; }
+    return true;
+  }
+  if (TTS) TTS.getVoices(); // Chrome loads the voice list on first ask
+  let askedByVoice = false;
+
   function finishBot(view, text, info, sources = [], unverified = [], msgId = null) {
     const { html, followups } = render(text, false);
     view.bubble.innerHTML = html || '<p class="pending">(no answer)</p>';
@@ -231,12 +259,19 @@
     const langs = [...els.lang.options].filter((o) => o.value !== 'auto').map((o) => `<button type="button" role="menuitem" data-tl="${o.value}">${esc(o.textContent)}</button>`).join('');
     meta.innerHTML = `<button title="Copy answer">${I('copy', { size: 14 })} Copy</button>` + // downloads live on charts, tables and calculators only
       `<div class="dl tf-lang"><button type="button" class="dl-btn" title="Show this answer in another language">${I('globe', { size: 14 })} Translate</button><div class="dl-menu tf-menu" role="menu" hidden>${langs}</div></div>` +
+      (TTS ? `<button type="button" class="tts" title="Read this answer aloud">${I('volume', { size: 14 })} Listen</button>` : '') +
       `${info ? `<span>${esc(info)}</span>` : ''}`;
     wireTransform(view, text, meta);
     meta.querySelector('button').onclick = (e) => {
       navigator.clipboard.writeText(tidy(text, false).replace(/```(followups|chart|stats|steps|compare|callout|checklist|calc|choices|eligibility)[\s\S]*?```/g, '').trim());
       const cb = e.target.closest('button'); cb.innerHTML = `${I('check', { size: 14 })} Copied`; setTimeout(() => (cb.innerHTML = `${I('copy', { size: 14 })} Copy`), 1200);
     };
+    const tb = meta.querySelector('.tts');
+    if (tb) {
+      const current = () => view.bubble.dataset.shown || text; // a translated answer is read in its new language
+      tb.onclick = () => (speaking === tb ? stopSpeaking() : speak(current(), tb));
+      if (askedByVoice) { askedByVoice = false; speak(text, tb); }
+    }
     view.extra.appendChild(meta);
     if (msgId) { // helpful / not helpful: stored with the answer for quality review
       const fb = document.createElement('span'); fb.className = 'feedback';
@@ -285,6 +320,8 @@
       const { html } = render(cache[key], false);
       view.bubble.innerHTML = (key === 'orig' ? '' : `<div class="tf-note"><span>${I('globe', { size: 14 })} ${esc(label)}</span><button type="button" class="tf-orig">Show original</button></div>`) + html;
       window.TaraViz && TaraViz.hydrate(view.bubble); showing = key;
+      view.bubble.dataset.shown = key === 'orig' ? '' : cache[key]; // what Listen reads
+      stopSpeaking();
       const o = view.bubble.querySelector('.tf-orig'); if (o) o.onclick = () => show('orig');
     };
     const run = async (key, body, label, btn) => {
@@ -518,12 +555,13 @@
   els.mic.onclick = () => {
     if (!SR) return;
     if (rec) { rec.stop(); return; }
+    stopSpeaking(); // don't listen to Tara's own voice
     rec = new SR(); rec.lang = ({ hi: 'hi-IN', bn: 'bn-IN', mr: 'mr-IN', te: 'te-IN', ta: 'ta-IN', gu: 'gu-IN', kn: 'kn-IN',
       ml: 'ml-IN', pa: 'pa-IN', or: 'or-IN', ur: 'ur-IN', as: 'as-IN' })[els.lang.value] || 'en-IN';
     rec.interimResults = true; rec.continuous = false;
     const base = els.input.value ? els.input.value + ' ' : '';
     rec.onresult = (e) => { els.input.value = base + [...e.results].map((r) => r[0].transcript).join(''); autosize(); };
-    rec.onend = () => { els.mic.classList.remove('on'); rec = null; if (els.input.value.trim()) ask(els.input.value); };
+    rec.onend = () => { els.mic.classList.remove('on'); rec = null; if (els.input.value.trim()) { askedByVoice = true; ask(els.input.value); } };
     rec.onerror = () => { els.mic.classList.remove('on'); rec = null; };
     els.mic.classList.add('on'); rec.start();
   };
@@ -535,8 +573,30 @@
     b.onclick = () => ask(q); els.suggestions.appendChild(b);
   });
 
+  // ---------- Embedded in a website through widget.js (/?embed=1&...): settings from the snippet, commands from the widget ----------
+  const EMBED = new URLSearchParams(location.search);
+  if (EMBED.get('embed') === '1') {
+    document.documentElement.classList.add('embed');
+    const accent = EMBED.get('accent');
+    if (accent && /^#[0-9a-f]{3,8}$/i.test(accent)) { // brand colour (light theme; dark keeps its readable tint)
+      const st = document.createElement('style'); st.textContent = `:root:not([data-theme="dark"]) { --accent: ${accent}; }`; document.head.appendChild(st);
+    }
+    const th = EMBED.get('theme'); if (th === 'light' || th === 'dark') setTheme(th);
+    const lg = EMBED.get('lang'); if (lg && [...els.lang.options].some((o) => o.value === lg)) els.lang.value = lg;
+    const greet = EMBED.get('greeting'); if (greet) document.querySelector('#welcome h1').textContent = greet.slice(0, 160);
+    if (EMBED.get('voice') === '0') document.documentElement.classList.add('novoice');
+    const parent = window.parent !== window ? window.parent : null;
+    window.addEventListener('message', (e) => {
+      if (!parent || e.source !== parent || !e.data || typeof e.data.type !== 'string') return; // only the page that embeds Tara
+      if (e.data.type === 'tara:ask' && typeof e.data.q === 'string') ask(e.data.q.slice(0, 1000));
+      else if (e.data.type === 'tara:new') els.newchat.click();
+      else if (e.data.type === 'tara:focus') els.input.focus();
+    });
+    if (parent) parent.postMessage({ type: 'tara:ready' }, '*'); // carries no data; the widget checks it came from Tara's origin
+  }
+
   window.TaraDraft = (t) => draft(t); // puts a question in the input box for the user to finish
   window.TaraAsk = (t) => ask(t); // lets cards, charts and buttons inside answers ask the next question
   restore();
-  els.input.focus();
+  if (!document.documentElement.classList.contains('embed')) els.input.focus(); // inside a closed widget, don't grab focus
 })();
