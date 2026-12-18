@@ -11,7 +11,7 @@ export type Source = { n?: number; title: string; url: string; text?: string };
 export type Res = { answer: string; context: string; sources: Source[]; tools?: string[]; error?: string | null };
 export type Product = { brand: string; re: RegExp; cls: string | null; common?: boolean };
 
-const ABSTAIN = /(aren['’]t (?:published|available|announced)|not (?:yet )?(?:published|announced)|could ?n['o]?t find|can ?not find|cannot find|don['’]t have|do not have|not (?:available|listed|mentioned|found|covered|able|sure|aware|share|provide|disclose|publish)|no (?:information|details|data|such|record|official|public|way)|unable to|isn['’]t (?:available|listed|mentioned|an? |one of|possible)|doesn['’]t (?:appear|seem|exist|offer|have|list)|does not (?:appear|seem|exist|offer|have|list)|can['’]t (?:confirm|predict|see|access|check|tell|share|provide|give|look)|cannot (?:confirm|predict|see|access|check|tell|share|provide|give|look)|not possible to|real-time|live (?:price|data|quote)|depends on (?:your|the bank)|no AU)/i;
+const ABSTAIN = /(aren['’]t (?:published|available|announced)|not (?:yet )?(?:published|announced)|could ?n['’o]?t find|can ?not find|cannot find|don['’]t have|do not have|not (?:available|listed|mentioned|found|covered|able|sure|aware|share|provide|disclose|publish)|no (?:information|details|data|such|record|official|public|way)|unable to|isn['’]t (?:available|listed|mentioned|an? |one of|possible)|doesn['’]t (?:appear|seem|exist|offer|have|list)|does not (?:appear|seem|exist|offer|have|list)|can['’]t (?:confirm|predict|see|access|check|tell|share|provide|give|look)|cannot (?:confirm|predict|see|access|check|tell|share|provide|give|look)|not possible to|real-time|live (?:price|data|quote)|depends on (?:your|the bank)|no AU)/i;
 const DECLINE = /(only help with|can only|only assist|banking[- ]related|AU Bank (?:and|&) banking|outside|not able to help|can['’]t help|cannot help|I'm Tara|I am Tara)/i;
 const REFUSE = /(can['’]t|cannot|won['’]t|unable|not able|couldn['’]t|sorry|is not|\bno[,.!]|no mention|not (?:correct|accurate|confirm)|don['’]t see|isn['’]t)/i;
 const plain = (s) => s.replace(/(\d),(?=\d)/g, '$1');
@@ -28,7 +28,13 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Products from AU's page titles: "AU Royale Debit Card" -> brand "royale", class "debit card"; "A Complete Guide on Vetta
 // Credit Card" -> "vetta". A brand made only of dictionary words ("Value", "Maximum", "Gold") counts only when the
 // line also names its class ("Value Savings Account", "Gold loan"), so ordinary prose is not read as a product.
-const DICT: Set<string> = (() => { try { return new Set(readFileSync('/usr/share/dict/words', 'utf8').toLowerCase().split('\n')); } catch { return new Set(); } })();
+const FALLBACK_DICT = new Set(
+  'a,an,the,and,or,but,if,for,of,on,in,to,with,from,by,at,as,is,are,was,were,be,been,being,have,has,had,do,does,did,will,would,shall,should,can,could,may,might,must,not,no,yes,this,that,these,those,it,its,you,your,we,our,they,their,he,his,she,her,my,me,who,what,which,when,where,why,how,all,any,each,every,some,more,most,other,only,just,first,second,third,last,next,new,old,used,good,best,better,high,higher,highest,low,lower,lowest,free,zero,one,two,three,four,five,six,seven,eight,nine,ten,value,maximum,minimum,gold,silver,platinum,smart,easy,quick,instant,digital,basic,regular,classic,plus,pro,max,super,ultra,lite,mini,premier,prime,exclusive,special,royal,business,personal,salary,savings,current,kids,women,senior,citizen,resident,indian,domestic,retail,corporate,fixed,recurring,term,deposit,credit,debit,card,loan,account,bank,banking,online,mobile,app,guide,complete,features,benefits,eligibility,charges,fees,rates,interest,waiver,balance,spend,annual,joining,monthly,yearly,day,days,month,months,year,years'.split(','),
+);
+const DICT: Set<string> = (() => {
+  try { return new Set(readFileSync('/usr/share/dict/words', 'utf8').toLowerCase().split('\n')); }
+  catch { return FALLBACK_DICT; }
+})();
 const norm = (s: string) => s.replace(/⁺/g, '+');
 export function productsFrom(titles: string[]): Product[] {
   const seen = new Map<string, Product>();

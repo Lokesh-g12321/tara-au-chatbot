@@ -15,6 +15,7 @@ import { maskPII } from '../safety/pii.ts';
 import { looksLikeInjection } from '../safety/guard.ts';
 import { isOffTopic, OFF_TOPIC_REPLY } from '../safety/scope.ts';
 import { check as verifyRaw } from '../safety/verify.ts';
+import { verifyClaims } from '../safety/claimVerify.ts';
 const verify = verifyRaw as (answer: string, o: { context: string; userText: string; sourceUrls: string[] }) => { figures: string[]; urls: string[] };
 import { log } from '../obs/log.ts';
 import { inc, observe } from '../obs/metrics.ts';
@@ -135,11 +136,12 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
   const toolLog: { name: string; args: string; ok: boolean }[] = [];
   const toolText: string[] = [];
   let held = '';
+  const normalizeAnswer = (s: string) => s.replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n');
   const emit = (delta: string, end = false) => { // 【2†L7】 -> [2]; text after an unclosed 【 is held until it closes
     held += delta;
     const open = held.lastIndexOf('【');
     const cut = !end && open > held.lastIndexOf('】') && held.length - open < 40 ? open : held.length;
-    const out = held.slice(0, cut).replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n'); held = held.slice(cut);
+    const out = normalizeAnswer(held.slice(0, cut)); held = held.slice(cut);
     if (out) { full += out; send({ t: out }); }
   };
   const events: Event[] = [];
@@ -175,17 +177,29 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     return;
   }
 
-  // ---- grounding check: every figure / link must appear in the excerpts, tool results or the user's words ----
-  let clean = full.replace(/<think>[\s\S]*?<\/think>/g, '');
+  // ---- grounding check: normalize, fix citations, format INR, verify claims, then deterministic check / repair / strict removal ----
+  const formatINR = (s: string) => s.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
+  let clean = normalizeAnswer(full.replace(/<think>[\s\S]*?<\/think>/g, ''));
   // citations that point at no excerpt ("[100]" when there are 7) are taken out, never shown
   let shown = full.length; // characters of the answer currently on screen
   const cited = fixCitations(clean, sources.length);
   if (cited !== clean) { send({ retract: shown }); send({ t: cited }); clean = cited; shown = cited.length; }
   // amounts written with spaces ("₹2 47 767", narrow or no-break spaces) are shown and checked in Indian comma format
-  const commas = clean.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
+  const commas = formatINR(clean);
   if (commas !== clean) { send({ retract: shown }); send({ t: commas }); clean = commas; shown = commas.length; }
   const checkWith = () => ({ context: context + '\n' + toolText.join('\n') + sources.map((s) => s.text).join('\n'), userText: userTurns.join('\n'), sourceUrls: sources.map((s) => s.url) });
-  let v = verify(clean, checkWith());
+  const preVerify = verify(clean, checkWith());
+  const cv = await verifyClaims({ question: latest, answer: clean, sources, toolText, toolLog, unverifiedHint: preVerify, traceId, searchFn: search, addSource });
+  let v = preVerify;
+  if (cv.changed) {
+    const revised = formatINR(fixCitations(normalizeAnswer(cv.answer), sources.length));
+    if (shown) send({ retract: shown });
+    send({ t: revised });
+    clean = revised; shown = revised.length;
+    v = verify(clean, checkWith());
+  } else if (cv.didRetrieve) {
+    v = verify(clean, checkWith());
+  }
   // ---- auto-correct: a figure or link that is not in AU's pages never reaches the user unchallenged. The model gets one
   // chance to correct or remove exactly those items; the corrected answer replaces the streamed one only if it checks out better.
   let repaired = false;
@@ -195,12 +209,12 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     const fixed = await complete([...messages, { role: 'assistant', content: clean },
       { role: 'user', content: `Check before this answer is shown: these figures or links are not in the AU excerpts, tool results or official contacts: ${bad.join(', ')}. Rewrite the complete answer. For each one, use the exact figure from the excerpts/tool results, or remove it and say you couldn't find it on AU's website. Do not add anything new; keep the rest, the citations and the blocks as they are. Output only the corrected answer.` }],
       { purpose: 'repair', maxTokens: 3000, timeoutMs: 45000, traceId });
-    const text = fixed?.replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n').trim();
+    const text = fixed ? normalizeAnswer(fixed).trim() : '';
     if (text && text.length > 40) {
       const v2 = verify(text, checkWith());
       if (v2.figures.length + v2.urls.length < bad.length) {
         send({ retract: shown }); send({ t: text });
-        clean = text; v = v2; repaired = true;
+        clean = text; shown = text.length; v = v2; repaired = true;
       }
     }
     inc('tara_repairs_total', { outcome: repaired ? 'fixed' : 'kept' });
@@ -218,14 +232,24 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     }
   }
   const unverified = v.figures.length || v.urls.length ? v : undefined;
+  const claimDiag = {
+    invoked: cv.invoked,
+    skipReason: cv.skipReason ?? null,
+    verdict: cv.rawVerdict ?? cv.verdict,
+    didRetrieve: cv.didRetrieve,
+    revised: cv.changed,
+    deterministicPassed: !unverified,
+    errorReason: cv.errorReason ?? null,
+    issues: cv.issues ?? [],
+  };
   const ms = Date.now() - started;
   observe('tara_answer_ms', ms); inc('tara_answers_total', { outcome: unverified ? 'unverified' : 'ok' });
   const done: Event = { done: true, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified, repaired: repaired || undefined, removed };
-  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, repaired, removed, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
-  if (input.debug) send({ debug: { query: rewritten, asks, context: context + '\n' + toolText.join('\n') + '\n' + sources.map((s) => s.text).join('\n'), excerpts: sources, tools: toolText } }); // test harness: everything the answer may use
+  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, repaired, removed, claimVerify: claimDiag, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
+  if (input.debug) send({ debug: { query: rewritten, asks, context: context + '\n' + toolText.join('\n') + '\n' + sources.map((s) => s.text).join('\n'), excerpts: sources, tools: toolText, claimVerify: claimDiag } }); // test harness: everything the answer may use
   send({ ...done, message: msgId });
-  log.info({ traceId, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified: !!unverified }, 'answer');
-  if (ck && !unverified && clean.length > 40) {
+  log.info({ traceId, ms, model, tokens, tools: toolLog.map((t) => t.name), claimVerify: claimDiag.verdict, revised: claimDiag.revised, errorReason: claimDiag.errorReason, unverified: !!unverified }, 'answer');
+  if (ck && !unverified && cv.verdict !== 'failed' && clean.length > 40) {
     CACHE.set(ck, { at: Date.now(), events: [{ sources: sources.map((s, n) => ({ n: n + 1, title: s.title, url: s.url })) }, { t: clean }, done] });
     if (CACHE.size > 500) CACHE.delete(CACHE.keys().next().value!);
   }
