@@ -1,1 +1,1 @@
-{ "name": "khoj-aureka", "version": "0.1.0", "private": true, "scripts": { "start": "node server.js" } }
+{ "name": "khoj-aureka", "version": "0.1.0", "private": true, "scripts": { "start": "node server.js", "eval": "npm --prefix v2 run eval" } }

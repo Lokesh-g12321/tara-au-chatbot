@@ -135,11 +135,12 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
   const toolLog: { name: string; args: string; ok: boolean }[] = [];
   const toolText: string[] = [];
   let held = '';
+  const normalizeAnswer = (s: string) => s.replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n');
   const emit = (delta: string, end = false) => { // 【2†L7】 -> [2]; text after an unclosed 【 is held until it closes
     held += delta;
     const open = held.lastIndexOf('【');
     const cut = !end && open > held.lastIndexOf('】') && held.length - open < 40 ? open : held.length;
-    const out = held.slice(0, cut).replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n'); held = held.slice(cut);
+    const out = normalizeAnswer(held.slice(0, cut)); held = held.slice(cut);
     if (out) { full += out; send({ t: out }); }
   };
   const events: Event[] = [];
@@ -176,13 +177,14 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
   }
 
   // ---- grounding check: every figure / link must appear in the excerpts, tool results or the user's words ----
-  let clean = full.replace(/<think>[\s\S]*?<\/think>/g, '');
+  const formatINR = (s: string) => s.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
+  let clean = normalizeAnswer(full.replace(/<think>[\s\S]*?<\/think>/g, ''));
   // citations that point at no excerpt ("[100]" when there are 7) are taken out, never shown
   let shown = full.length; // characters of the answer currently on screen
   const cited = fixCitations(clean, sources.length);
   if (cited !== clean) { send({ retract: shown }); send({ t: cited }); clean = cited; shown = cited.length; }
   // amounts written with spaces ("₹2 47 767", narrow or no-break spaces) are shown and checked in Indian comma format
-  const commas = clean.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
+  const commas = formatINR(clean);
   if (commas !== clean) { send({ retract: shown }); send({ t: commas }); clean = commas; shown = commas.length; }
   const checkWith = () => ({ context: context + '\n' + toolText.join('\n') + sources.map((s) => s.text).join('\n'), userText: userTurns.join('\n'), sourceUrls: sources.map((s) => s.url) });
   let v = verify(clean, checkWith());
@@ -195,12 +197,12 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     const fixed = await complete([...messages, { role: 'assistant', content: clean },
       { role: 'user', content: `Check before this answer is shown: these figures or links are not in the AU excerpts, tool results or official contacts: ${bad.join(', ')}. Rewrite the complete answer. For each one, use the exact figure from the excerpts/tool results, or remove it and say you couldn't find it on AU's website. Do not add anything new; keep the rest, the citations and the blocks as they are. Output only the corrected answer.` }],
       { purpose: 'repair', maxTokens: 3000, timeoutMs: 45000, traceId });
-    const text = fixed?.replace(/【(\d+)[^】]*】/g, '[$1]').replace(/【[^】\d]*】/g, '').replace(/```(\w+)[ \t]+(?=[[{])/g, '```$1\n').trim();
+    const text = fixed ? normalizeAnswer(fixed).trim() : '';
     if (text && text.length > 40) {
       const v2 = verify(text, checkWith());
       if (v2.figures.length + v2.urls.length < bad.length) {
         send({ retract: shown }); send({ t: text });
-        clean = text; v = v2; repaired = true;
+        clean = text; shown = text.length; v = v2; repaired = true;
       }
     }
     inc('tara_repairs_total', { outcome: repaired ? 'fixed' : 'kept' });
