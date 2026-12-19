@@ -15,7 +15,6 @@ import { maskPII } from '../safety/pii.ts';
 import { looksLikeInjection } from '../safety/guard.ts';
 import { isOffTopic, OFF_TOPIC_REPLY } from '../safety/scope.ts';
 import { check as verifyRaw } from '../safety/verify.ts';
-import { verifyClaims } from '../safety/claimVerify.ts';
 const verify = verifyRaw as (answer: string, o: { context: string; userText: string; sourceUrls: string[] }) => { figures: string[]; urls: string[] };
 import { log } from '../obs/log.ts';
 import { inc, observe } from '../obs/metrics.ts';
@@ -177,7 +176,7 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     return;
   }
 
-  // ---- grounding check: normalize, fix citations, format INR, verify claims, then deterministic check / repair / strict removal ----
+  // ---- grounding check: every figure / link must appear in the excerpts, tool results or the user's words ----
   const formatINR = (s: string) => s.replace(/₹\s?(\d{1,2}(?:[ \u00A0\u202F]\d{2})*[ \u00A0\u202F]\d{3})(?!\d)/g, (_m, n: string) => '₹' + n.replace(/[ \u00A0\u202F]/g, ',').replace(/^(\d+),(\d{3})$/, '$1,$2'));
   let clean = normalizeAnswer(full.replace(/<think>[\s\S]*?<\/think>/g, ''));
   // citations that point at no excerpt ("[100]" when there are 7) are taken out, never shown
@@ -188,18 +187,7 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
   const commas = formatINR(clean);
   if (commas !== clean) { send({ retract: shown }); send({ t: commas }); clean = commas; shown = commas.length; }
   const checkWith = () => ({ context: context + '\n' + toolText.join('\n') + sources.map((s) => s.text).join('\n'), userText: userTurns.join('\n'), sourceUrls: sources.map((s) => s.url) });
-  const preVerify = verify(clean, checkWith());
-  const cv = await verifyClaims({ question: latest, answer: clean, sources, toolText, toolLog, unverifiedHint: preVerify, traceId, searchFn: search, addSource });
-  let v = preVerify;
-  if (cv.changed) {
-    const revised = formatINR(fixCitations(normalizeAnswer(cv.answer), sources.length));
-    if (shown) send({ retract: shown });
-    send({ t: revised });
-    clean = revised; shown = revised.length;
-    v = verify(clean, checkWith());
-  } else if (cv.didRetrieve) {
-    v = verify(clean, checkWith());
-  }
+  let v = verify(clean, checkWith());
   // ---- auto-correct: a figure or link that is not in AU's pages never reaches the user unchallenged. The model gets one
   // chance to correct or remove exactly those items; the corrected answer replaces the streamed one only if it checks out better.
   let repaired = false;
@@ -232,24 +220,14 @@ export async function answerTurn(input: { conversationId?: string; messages: Tur
     }
   }
   const unverified = v.figures.length || v.urls.length ? v : undefined;
-  const claimDiag = {
-    invoked: cv.invoked,
-    skipReason: cv.skipReason ?? null,
-    verdict: cv.rawVerdict ?? cv.verdict,
-    didRetrieve: cv.didRetrieve,
-    revised: cv.changed,
-    deterministicPassed: !unverified,
-    errorReason: cv.errorReason ?? null,
-    issues: cv.issues ?? [],
-  };
   const ms = Date.now() - started;
   observe('tara_answer_ms', ms); inc('tara_answers_total', { outcome: unverified ? 'unverified' : 'ok' });
   const done: Event = { done: true, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified, repaired: repaired || undefined, removed };
-  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, repaired, removed, claimVerify: claimDiag, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
-  if (input.debug) send({ debug: { query: rewritten, asks, context: context + '\n' + toolText.join('\n') + '\n' + sources.map((s) => s.text).join('\n'), excerpts: sources, tools: toolText, claimVerify: claimDiag } }); // test harness: everything the answer may use
+  const msgId = await saveAnswer(convId!, [{ t: clean }, done], { traceId, model, tokens, ms, tools: toolLog, rewritten, asks, unverified, repaired, removed, sources: sources.map((s) => s.url), retrieval: hits.map((h) => h.via) });
+  if (input.debug) send({ debug: { query: rewritten, asks, context: context + '\n' + toolText.join('\n') + '\n' + sources.map((s) => s.text).join('\n'), excerpts: sources, tools: toolText } }); // test harness: everything the answer may use
   send({ ...done, message: msgId });
-  log.info({ traceId, ms, model, tokens, tools: toolLog.map((t) => t.name), claimVerify: claimDiag.verdict, revised: claimDiag.revised, errorReason: claimDiag.errorReason, unverified: !!unverified }, 'answer');
-  if (ck && !unverified && cv.verdict !== 'failed' && clean.length > 40) {
+  log.info({ traceId, ms, model, tokens, tools: toolLog.map((t) => t.name), unverified: !!unverified }, 'answer');
+  if (ck && !unverified && clean.length > 40) {
     CACHE.set(ck, { at: Date.now(), events: [{ sources: sources.map((s, n) => ({ n: n + 1, title: s.title, url: s.url })) }, { t: clean }, done] });
     if (CACHE.size > 500) CACHE.delete(CACHE.keys().next().value!);
   }
