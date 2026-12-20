@@ -129,6 +129,8 @@ textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent
 .sources span { color: var(--muted); margin-right: 2px; }
 .sources a { color: var(--accent, #6a1b9a); background: var(--accent-soft); padding: 3px 9px; border-radius: 999px; text-decoration: none; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sources a:hover { text-decoration: underline; }
+a.cite-ref { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; margin: 0 1px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; line-height: 1; text-decoration: none; vertical-align: super; transition: background .12s, color .12s; }
+a.cite-ref:hover, a.cite-ref:focus-visible { background: var(--accent); color: #fff; text-decoration: none; }
 
 /* ================= visual blocks (viz.js) ================= */
 .viz { margin: 10px 0 14px; }
