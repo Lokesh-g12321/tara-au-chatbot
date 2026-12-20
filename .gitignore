@@ -20,7 +20,3 @@ data/
 
 # old local copies
 backup-2026-12-12/
-
-.shareignore
-tara-au-chatbot-share.zip
-docs/
