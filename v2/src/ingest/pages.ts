@@ -9,6 +9,15 @@ export type Prepared = { url: string; title: string; source: string; text: strin
 
 export const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 
+export const isApprovedAuUrl = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && /^(?:www\.)?au\.bank\.in$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+};
+
 // Page kinds, from the URL: rate pages are the source of truth for figures; blogs describe banking in general.
 export function sourceOf(url: string, given?: string): string {
   if (/\/interest-rates?\//i.test(url)) return 'rates';
@@ -48,7 +57,7 @@ export function stripBoilerplate(text: string): string {
 }
 
 export function prepare(p: RawPage): Prepared | null {
-  if (!p.text || !p.url) return null;
+  if (!p.text || !p.url || !isApprovedAuUrl(p.url)) return null;
   const source = sourceOf(p.url, p.source);
   if (source === 'blog' && p.rte === false) return null; // blog listing pages: teasers only
   // The site hides emails behind "[email protected]" (Cloudflare); never let the model repeat that text.

@@ -4,8 +4,14 @@
 import { config } from '../config.ts';
 import { complete, type Msg } from '../llm/gateway.ts';
 import type { Hit } from '../retrieval/hybrid.ts';
-import { figuresIn } from './verify.ts';
+import { figuresIn, checkCitationBindings as checkCitationBindingsRaw } from './verify.ts';
+const checkCitationBindings = checkCitationBindingsRaw as (
+  answer: string,
+  sources: ClaimSource[],
+  o?: { toolText?: string },
+) => { citations: number[]; figure: string; line: string }[];
 import { checkWithFallback, parseVerdict, type ParsedVerdict } from './verdict.ts';
+import { cleanUnknownProductAbstention, detectContradictionOrReasoningLeak } from './policy.ts';
 import { log } from '../obs/log.ts';
 
 export interface ClaimSource {
@@ -21,7 +27,7 @@ export interface ClaimVerifyInput {
   sources: ClaimSource[];
   toolText: string[];
   toolLog: { name: string; args: string; ok: boolean }[];
-  unverifiedHint?: { figures: string[]; urls: string[] };
+  unverifiedHint?: { figures: string[]; urls: string[]; citationMismatches?: { citations: number[]; figure: string; line: string }[]; contradiction?: string };
   traceId?: string;
   searchFn?: (query: string, k: number) => Promise<Hit[]>;
   addSource?: (h: { title: string; url: string; text: string }) => number;
@@ -46,7 +52,18 @@ function getSkipReason(input: ClaimVerifyInput): ClaimVerifyResult['skipReason']
   const trimmed = input.answer.trim();
   if (trimmed.length < 40) return 'short_answer';
   if (input.sources.length === 0 && input.toolText.length === 0) return 'no_evidence';
-  if (figuresIn(trimmed).length === 0 && !/[₹%]/.test(trimmed) && PURE_REFUSAL_RE.test(trimmed)) return 'pure_refusal';
+  const hasCitation = /\[\d{1,3}\](?!\()/.test(trimmed);
+  const hasStructuredListOrTable = /^\s*(?:[-*+]|\d+[.)]|\|)\s/m.test(trimmed);
+  if (
+    trimmed.length <= 260 &&
+    !hasCitation &&
+    !hasStructuredListOrTable &&
+    figuresIn(trimmed).length === 0 &&
+    !/[₹%]/.test(trimmed) &&
+    PURE_REFUSAL_RE.test(trimmed)
+  ) {
+    return 'pure_refusal';
+  }
   return null;
 }
 
@@ -67,7 +84,7 @@ function formatEvidence(sources: ClaimSource[], toolText: string[], toolLog: { n
   return parts.join('\n\n');
 }
 
-function buildMessages(question: string, resolvedQuestion: string | undefined, answer: string, sources: ClaimSource[], toolText: string[], toolLog: { name: string; args: string }[], unverifiedHint?: { figures: string[]; urls: string[] }): Msg[] {
+function buildMessages(question: string, resolvedQuestion: string | undefined, answer: string, sources: ClaimSource[], toolText: string[], toolLog: { name: string; args: string }[], unverifiedHint?: { figures: string[]; urls: string[]; citationMismatches?: { citations: number[]; figure: string; line: string }[]; contradiction?: string }): Msg[] {
   const system = `You are a strict factual claim verifier for AU Small Finance Bank (Tara).
 Compare DRAFT_ANSWER against EVIDENCE (numbered SOURCES [1]..[${sources.length}] and TOOL OUTPUTS).
 
@@ -80,7 +97,8 @@ A factual claim (product name, rate, fee, charge, waiver, limit, tenure, slab, e
 NEVER accept a claim merely because the same number appears elsewhere in EVIDENCE for a different product, segment, or condition.
 NEVER accept derived, computed, or paraphrased figures (e.g., writing "₹3,000 difference" from ₹7,999 - ₹4,999, or writing "0%" / "0 %" when the source says "no interest") unless that exact figure appears verbatim in EVIDENCE or a calculate tool output. If DRAFT_ANSWER states "0%" or "0 %" when EVIDENCE says "No interest will be paid", set verdict to "revise" and remove the "0%" / "0 %" phrase, stating "no interest will be paid" verbatim.
 Static historical website content (e.g., a dated share price from a past article/blog) must NEVER be presented as a current live market value. If USER QUESTION asks for live/current market data (such as today's NSE/BSE share price, live stock price, live NAV, or real-time rates) and no authorised live market-data source exists in EVIDENCE, return verdict "insufficient" and abstain clearly without quoting any dated/historical price, ₹ figure, or external URL.
-If USER QUESTION asks about a specific product name that does NOT exist in EVIDENCE, abstain cleanly on that product without listing unrelated products' fees or ₹/% figures.
+If USER QUESTION asks about a specific product name that does NOT exist in EVIDENCE, return verdict "insufficient" and abstain cleanly on that product without listing unrelated products' fees, benefits, or ₹/% figures unless the user explicitly asked for alternatives.
+If DRAFT_ANSWER contradicts itself (e.g., says both "Yes" and "No", or both "interest will be paid" and "no interest will be paid") or contains self-correction/thinking text (e.g., "wait, let me be precise", "actually, no"), set verdict to "revise" and rewrite cleanly with only the single evidence-supported conclusion.
 NEVER invent or output external URLs (such as https://www.nseindia.com) that are not in EVIDENCE; refer to "the NSE website" or "au.bank.in" instead.
 Verify inline citations [n]: every [n] must be between 1 and ${sources.length} and must point to a source that supports that line's claim. Always format citations as [n] (never 【n†...】).
 
@@ -99,10 +117,14 @@ Rules for revised_answer:
 - For insufficient evidence, clearly state what could not be found on AU's website and point to au.bank.in or customer care (1800 1200 1200), without inventing any figures.
 - Preserve valid markdown tables and fenced visual blocks (\`\`\`chart, \`\`\`stats, \`\`\`steps, \`\`\`checklist, \`\`\`callout, \`\`\`calc, \`\`\`followups, \`\`\`choices, \`\`\`compare, \`\`\`eligibility) unless a figure inside them is unsupported.`;
 
-  const hintText = unverifiedHint && (unverifiedHint.figures.length || unverifiedHint.urls.length)
-    ? `\n\nFLAGGED BY DETERMINISTIC CHECK (not found verbatim in EVIDENCE — remove, rephrase using verbatim wording, or replace with exact EVIDENCE):\n` +
+  const mismatches = unverifiedHint?.citationMismatches || [];
+  const contradiction = unverifiedHint?.contradiction;
+  const hintText = unverifiedHint && (unverifiedHint.figures.length || unverifiedHint.urls.length || mismatches.length || contradiction)
+    ? `\n\nFLAGGED BY DETERMINISTIC CHECK (fix or remove unsupported figures/URLs, resolve contradictions/reasoning leaks, and re-bind mis-cited claims to the actual supporting source [n]):\n` +
+      (contradiction ? `Contradiction/reasoning leak: ${contradiction}\n` : '') +
       (unverifiedHint.figures.length ? `Figures: ${unverifiedHint.figures.join(', ')}\n` : '') +
-      (unverifiedHint.urls.length ? `URLs: ${unverifiedHint.urls.join(', ')}\n` : '')
+      (unverifiedHint.urls.length ? `URLs: ${unverifiedHint.urls.join(', ')}\n` : '') +
+      (mismatches.length ? `Citation mismatches:\n${mismatches.map((m) => `- ${m.figure} cited as ${m.citations.map((n) => `[${n}]`).join('')} but not found in those source excerpt(s): "${m.line}"`).join('\n')}\n` : '')
     : '';
   const qBlock = resolvedQuestion && resolvedQuestion.trim() !== question.trim()
     ? `USER QUESTION (original):\n${question}\n\nRESOLVED STANDALONE QUERY (use this to check the intended product and requested attribute):\n${resolvedQuestion}`
@@ -144,7 +166,10 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
   }
 
   // Static website excerpts cannot supply live market/share prices; abstain without quoting historical prices or external URLs.
-  if (LIVE_MARKET_RE.test(input.question) && (/(?:₹|Rs\.?|INR)\s*\d/i.test(input.answer) || /https?:\/\/(?!www\.au\.bank\.in)/i.test(input.answer))) {
+  const hasMarketPrice = /(?:₹|Rs\.?|INR)\s*\d/i.test(input.answer)
+    || /\b(?:share|stock|market)\s+price\s+(?:is|was|at|around|closed\s+at)\s+\d/i.test(input.answer)
+    || /https?:\/\/(?!www\.au\.bank\.in|au\.bank\.in)/i.test(input.answer);
+  if (LIVE_MARKET_RE.test(input.question) && hasMarketPrice) {
     const abstention = `I cannot provide today's live share price or real-time market data — AU Bank's website excerpts do not contain live stock quotes. Please check the NSE/BSE website or your broker's app for the current share price.`;
     return {
       answer: abstention,
@@ -157,7 +182,21 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
     };
   }
 
-  const first = await runCheck(input);
+  const citationMismatches = checkCitationBindings(input.answer, input.sources, { toolText: input.toolText.join('\n') });
+  const contradictionCheck = detectContradictionOrReasoningLeak(input.answer);
+  const checkInput: ClaimVerifyInput = (citationMismatches.length || contradictionCheck.flagged)
+    ? {
+        ...input,
+        unverifiedHint: {
+          figures: input.unverifiedHint?.figures ?? [],
+          urls: input.unverifiedHint?.urls ?? [],
+          citationMismatches,
+          contradiction: contradictionCheck.reason,
+        },
+      }
+    : input;
+
+  const first = await runCheck(checkInput);
   if (!first.parsed) {
     log.warn({ traceId: input.traceId, errorReason: first.errorReason }, 'claimVerify failed or timed out; failing open');
     return { answer: input.answer, changed: false, verdict: 'failed', invoked: true, didRetrieve: false, errorReason: first.errorReason, errorDetail: first.errorDetail };
@@ -193,6 +232,18 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
   }
 
   if (parsed.verdict === 'supported') {
+    const cleanedUnknown = cleanUnknownProductAbstention(input.question, input.answer);
+    if (cleanedUnknown.changed) {
+      return {
+        answer: cleanedUnknown.answer,
+        changed: true,
+        verdict: 'abstained',
+        rawVerdict: 'insufficient',
+        invoked: true,
+        didRetrieve,
+        issues: [...(parsed.issues || []), 'Removed unsolicited alternative product details from unknown-product abstention'],
+      };
+    }
     return { answer: input.answer, changed: false, verdict: 'supported', rawVerdict: 'supported', invoked: true, didRetrieve, issues: parsed.issues };
   }
 
@@ -201,14 +252,15 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
     log.warn({ traceId: input.traceId, verdict: parsed.verdict }, 'claimVerify missing revised_answer; failing open');
     return { answer: input.answer, changed: false, verdict: 'failed', rawVerdict: parsed.verdict, invoked: true, didRetrieve, errorReason: 'missing_revised_answer', issues: parsed.issues };
   }
-  if (parsed.verdict === 'insufficient') {
-    const knownUrls = new Set(input.sources.map((s) => s.url.replace(/\/+$/, '').toLowerCase()));
-    revised = revised.replace(/https?:\/\/([^\s)"'\]>]+)/gi, (fullUrl, hostPath) => {
-      const clean = fullUrl.replace(/[.,;:]+$/, '').replace(/\/+$/, '').toLowerCase();
-      if (/^https?:\/\/(www\.)?au\.bank\.in(\/|$)/i.test(clean) || knownUrls.has(clean)) return fullUrl;
-      return hostPath.replace(/\/+$/, '');
-    });
-  }
+  const cleanedUnknownRevised = cleanUnknownProductAbstention(input.question, revised);
+  if (cleanedUnknownRevised.changed) revised = cleanedUnknownRevised.answer;
+  // Strip unknown external URLs on both revise and insufficient verdicts so unverified links are never emitted.
+  const knownUrls = new Set(input.sources.map((s) => s.url.replace(/\/+$/, '').toLowerCase()));
+  revised = revised.replace(/https?:\/\/([^\s)"'\]>]+)/gi, (fullUrl, hostPath) => {
+    const clean = fullUrl.replace(/[.,;:]+$/, '').replace(/\/+$/, '').toLowerCase();
+    if (/^https?:\/\/(www\.)?au\.bank\.in(\/|$)/i.test(clean) || knownUrls.has(clean)) return fullUrl;
+    return hostPath.replace(/\/+$/, '');
+  });
 
   return {
     answer: revised,
