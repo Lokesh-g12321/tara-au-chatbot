@@ -2,6 +2,7 @@
 // model reading a 12-row table: tests showed models taking the neighbouring row (36–45 months instead of 60–120) or
 // saying "no senior rate" when the senior table wasn't among the excerpts. The rows found here go first in the context.
 import { depositRate, depositTop, fdMaturity, rdMaturity, inr as inrFmt, type FdVariant } from './tools.ts';
+import { isRateStale, formatFreshnessDate, DEFAULT_RATE_MAX_AGE_DAYS } from '../safety/policy.ts';
 
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
   eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
@@ -41,12 +42,14 @@ export async function rateFacts(text: string): Promise<{ block: string; source?:
   const rdMonthly = type === 'rd' && /per month|monthly|every month|a month|\/month|p\.?m\b/.test(t);
   const lines: string[] = [], rows: string[] = [];
   let url = '';
+  let staleDate: string | null = null;
   for (const months of list) {
     const label = Number.isInteger(months) ? `${months} months` : `${Math.round(months * 30.4)} days`;
     for (const senior of seniorAsked ? [true] : variant === 'regular' ? [false, true] : [false]) {
       const r = await depositRate(type, months, senior, variant);
       if (!r) continue;
       url = r.url;
+      if (!staleDate && isRateStale(r.lastSeen)) staleDate = formatFreshnessDate(r.lastSeen);
       const who = variant === 'noncallable' ? 'Non-callable' : variant === 'monthly' ? 'Monthly payout' : senior ? 'Senior citizen (60+)' : 'Regular';
       lines.push(`- ${who} ${type.toUpperCase()}, ${label}: **${r.rate.toFixed(2)}% p.a.** — row "${r.row}" of "${r.heading}"${r.effective ? ` (${r.effective})` : ''}`);
       rows.push(`${r.heading}\n${r.text}`);
@@ -69,7 +72,10 @@ export async function rateFacts(text: string): Promise<{ block: string; source?:
   const source = { title: `${type === 'fd' ? 'Fixed Deposit' : 'Recurring Deposit'} interest rates (official table rows)`, url, text: [...new Set(rows)].join('\n\n') };
   const scope = variant === 'noncallable' ? 'non-callable deposits of ₹1 Crore 1 Thousand to < ₹3 crore' : 'amounts below ₹3 crore';
   const who = variant !== 'regular' ? '' : seniorAsked ? '\nThe user is a senior citizen: give the senior citizen rate.' : '\nGive the regular rate; also mention the senior citizen rate.';
-  const block = `\n\nOfficial rate lookup (done in code from AU's current rate tables, ${scope}). Use exactly these rates and amounts for the tenure asked; do not pick another row from the excerpts, and copy amount ranges exactly as written:\n${lines.join('\n')}${who}`;
+  const staleNote = staleDate
+    ? `\nFreshness warning: this rate table was last checked on ${staleDate} (over ${DEFAULT_RATE_MAX_AGE_DAYS} days ago). Clearly tell the user these rates may be outdated and should be confirmed on au.bank.in before acting.`
+    : '';
+  const block = `\n\nOfficial rate lookup (done in code from AU's current rate tables, ${scope}). Use exactly these rates and amounts for the tenure asked; do not pick another row from the excerpts, and copy amount ranges exactly as written:\n${lines.join('\n')}${who}${staleNote}`;
   return { block, source };
 }
 

@@ -42,7 +42,7 @@ const inRange = (label: string, months: number) => { const r = tenureRange(label
 export type FdVariant = 'regular' | 'noncallable' | 'monthly';
 async function depositTable(type: 'fd' | 'rd', senior: boolean, variant: FdVariant) {
   const product = type === 'fd' ? 'fixed_deposit' : 'recurring_deposits';
-  const tables = (await q(`select distinct on (heading) url, heading, effective, columns, rows from rate_tables
+  const tables = (await q(`select distinct on (heading) url, heading, effective, columns, rows, last_seen from rate_tables
     where product = $1 and url ~ '/interest-rates?/' and last_seen = (select max(r2.last_seen) from rate_tables r2 where r2.url = rate_tables.url) order by heading, last_seen desc`, [product])).rows;
   const t = type === 'fd'
     ? variant === 'noncallable' ? tables.find((x) => /non-callable/i.test(x.heading))
@@ -60,7 +60,7 @@ export async function depositRate(type: 'fd' | 'rd', months: number, senior: boo
   const col = found.col;
   const rate = parseFloat(row[col > 0 ? col : 1]);
   if (!isFinite(rate)) return null;
-  return { rate, row: row.join(' | '), heading: t.heading, effective: t.effective, url: t.url, text: [t.columns.join(' | '), row.join(' | ')].join('\n') };
+  return { rate, row: row.join(' | '), heading: t.heading, effective: t.effective, lastSeen: t.last_seen ?? null, url: t.url, text: [t.columns.join(' | '), row.join(' | ')].join('\n') };
 }
 // The highest rate in a deposit table and the tenure rows that pay it ("highest FD rate for seniors").
 export async function depositTop(type: 'fd' | 'rd', senior: boolean) {
@@ -70,7 +70,7 @@ export async function depositTop(type: 'fd' | 'rd', senior: boolean) {
   const rated = t.rows.map((r: string[]) => ({ r, rate: parseFloat(r[col]) })).filter((x: { rate: number }) => isFinite(x.rate));
   if (!rated.length) return null;
   const rate = Math.max(...rated.map((x: { rate: number }) => x.rate));
-  return { rate, rows: rated.filter((x: { rate: number }) => x.rate === rate).map((x: { r: string[] }) => x.r[0]), heading: t.heading, effective: t.effective, url: t.url,
+  return { rate, rows: rated.filter((x: { rate: number }) => x.rate === rate).map((x: { r: string[] }) => x.r[0]), heading: t.heading, effective: t.effective, lastSeen: t.last_seen ?? null, url: t.url,
     text: [t.columns.join(' | '), ...t.rows.map((r: string[]) => r.join(' | '))].join('\n') };
 }
 const inr = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');

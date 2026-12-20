@@ -20,7 +20,7 @@
     "mcp": "node src/mcp/server.ts",
     "typecheck": "tsc --noEmit",
     "eval:search": "node eval/search-eval.ts",
-    "test": "node --test eval/score.test.ts",
+    "test": "node --experimental-test-module-mocks --test eval/score.test.ts eval/fact-match.test.ts eval/turn-eval.test.ts src/safety/verify.test.ts src/safety/guard.test.ts src/safety/policy.test.ts",
     "eval:hallucination": "node eval/hallucination.ts",
     "eval:rag:testset": "node eval/rag/build-testset.ts",
     "eval:rag": "node eval/rag/rag-eval.ts"
