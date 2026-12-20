@@ -5,3 +5,4 @@ node_modules/
 eval/reports/
 .vercel
 .env*
+evaluation/

@@ -1,11 +1,11 @@
 // Evidence-based LLM claim verification and correction layer.
 // Runs after answer streaming and before deterministic verify() to catch wrong-product attributions,
 // missing conditions/slabs/negations, and unsupported claims without disrupting streaming or tools.
-import { z } from 'zod';
 import { config } from '../config.ts';
 import { complete, type Msg } from '../llm/gateway.ts';
 import type { Hit } from '../retrieval/hybrid.ts';
 import { figuresIn } from './verify.ts';
+import { checkWithFallback, parseVerdict, type ParsedVerdict } from './verdict.ts';
 import { log } from '../obs/log.ts';
 
 export interface ClaimSource {
@@ -16,6 +16,7 @@ export interface ClaimSource {
 
 export interface ClaimVerifyInput {
   question: string;
+  resolvedQuestion?: string;
   answer: string;
   sources: ClaimSource[];
   toolText: string[];
@@ -35,17 +36,9 @@ export interface ClaimVerifyResult {
   skipReason?: 'short_answer' | 'no_evidence' | 'pure_refusal';
   didRetrieve: boolean;
   errorReason?: 'timeout' | 'model_error' | 'invalid_json' | 'missing_revised_answer';
+  errorDetail?: string; // short preview of the unusable verifier output, for diagnosis
   issues?: string[];
 }
-
-const VerdictSchema = z.object({
-  verdict: z.enum(['supported', 'revise', 'insufficient']),
-  issues: z.array(z.string()).optional(),
-  missing_query: z.string().max(200).optional(),
-  revised_answer: z.string().optional(),
-});
-
-type ParsedVerdict = z.infer<typeof VerdictSchema>;
 
 const PURE_REFUSAL_RE = /\b(cannot|can['’]t|couldn['’]t|unable|only help with|only assist|don['’]t have|do not have|not available|not found|not published)\b/i;
 
@@ -74,25 +67,7 @@ function formatEvidence(sources: ClaimSource[], toolText: string[], toolLog: { n
   return parts.join('\n\n');
 }
 
-function parseVerdict(raw: string | null): ParsedVerdict | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/i, '')
-    .trim();
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const obj = JSON.parse(cleaned.slice(start, end + 1));
-    const parsed = VerdictSchema.safeParse(obj);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-function buildMessages(question: string, answer: string, sources: ClaimSource[], toolText: string[], toolLog: { name: string; args: string }[], unverifiedHint?: { figures: string[]; urls: string[] }): Msg[] {
+function buildMessages(question: string, resolvedQuestion: string | undefined, answer: string, sources: ClaimSource[], toolText: string[], toolLog: { name: string; args: string }[], unverifiedHint?: { figures: string[]; urls: string[] }): Msg[] {
   const system = `You are a strict factual claim verifier for AU Small Finance Bank (Tara).
 Compare DRAFT_ANSWER against EVIDENCE (numbered SOURCES [1]..[${sources.length}] and TOOL OUTPUTS).
 
@@ -129,52 +104,39 @@ Rules for revised_answer:
       (unverifiedHint.figures.length ? `Figures: ${unverifiedHint.figures.join(', ')}\n` : '') +
       (unverifiedHint.urls.length ? `URLs: ${unverifiedHint.urls.join(', ')}\n` : '')
     : '';
-  const user = `USER QUESTION:\n${question}\n\nEVIDENCE:\n${formatEvidence(sources, toolText, toolLog)}${hintText}\n\nDRAFT_ANSWER:\n${answer}`;
+  const qBlock = resolvedQuestion && resolvedQuestion.trim() !== question.trim()
+    ? `USER QUESTION (original):\n${question}\n\nRESOLVED STANDALONE QUERY (use this to check the intended product and requested attribute):\n${resolvedQuestion}`
+    : `USER QUESTION:\n${question}`;
+  const user = `${qBlock}\n\nEVIDENCE:\n${formatEvidence(sources, toolText, toolLog)}${hintText}\n\nDRAFT_ANSWER:\n${answer}`;
   return [
     { role: 'system', content: system },
     { role: 'user', content: user },
   ];
 }
 
-async function runCheck(input: ClaimVerifyInput): Promise<{ parsed: ParsedVerdict | null; errorReason?: ClaimVerifyResult['errorReason'] }> {
-  const msgs = buildMessages(input.question, input.answer, input.sources, input.toolText, input.toolLog, input.unverifiedHint);
+export type VerifierCall = (msgs: Msg[], opts: { model?: string; timeoutMs: number; traceId?: string }) => Promise<string | null>;
+const callGateway: VerifierCall = (msgs, o) => complete(msgs, { purpose: 'claim_verify', model: o.model, temperature: 0, maxTokens: 1400, timeoutMs: o.timeoutMs, traceId: o.traceId });
+
+// Exported with an injectable model call for unit tests.
+export async function runCheck(input: ClaimVerifyInput, llm: VerifierCall = callGateway): Promise<{ parsed: ParsedVerdict | null; errorReason?: ClaimVerifyResult['errorReason']; errorDetail?: string }> {
+  const msgs = buildMessages(input.question, input.resolvedQuestion, input.answer, input.sources, input.toolText, input.toolLog, input.unverifiedHint);
   const timeoutMs = 12000;
-  const t0 = Date.now();
-  let raw = await complete(msgs, {
-    purpose: 'claim_verify',
-    temperature: 0,
-    maxTokens: 1400,
-    timeoutMs,
-    traceId: input.traceId,
-  });
-  let elapsed = Date.now() - t0;
-  if (!raw && config.LLM_REWRITE_MODEL) {
-    const t1 = Date.now();
-    raw = await complete(msgs, {
-      purpose: 'claim_verify',
-      model: config.LLM_REWRITE_MODEL,
-      temperature: 0,
-      maxTokens: 1400,
-      timeoutMs,
-      traceId: input.traceId,
-    });
-    elapsed = Date.now() - t1;
+  // One retry on the fallback model when the first answer is empty OR unusable (invalid JSON, wrong keys such as {"verict": ...}).
+  const r = await checkWithFallback(async (model) => {
+    const t0 = Date.now();
+    const raw = await llm(msgs, { model, timeoutMs, traceId: input.traceId });
+    return { raw, elapsedMs: Date.now() - t0 };
+  }, { fallbackModel: config.LLM_REWRITE_MODEL || undefined, timeoutMs });
+  if (!r.parsed) {
+    log.warn({ traceId: input.traceId, errorReason: r.errorReason, attempts: r.attempts, preview: r.rawPreview }, 'claimVerify unusable verdict');
+    return { parsed: null, errorReason: r.errorReason, errorDetail: r.rawPreview };
   }
-  if (!raw) {
-    const errorReason: ClaimVerifyResult['errorReason'] = elapsed >= timeoutMs - 500 ? 'timeout' : 'model_error';
-    log.warn({ traceId: input.traceId, errorReason, elapsed }, 'claimVerify gateway miss');
-    return { parsed: null, errorReason };
-  }
-  const parsed = parseVerdict(raw);
-  if (!parsed) {
-    log.warn({ traceId: input.traceId, preview: raw.slice(0, 120) }, 'claimVerify invalid JSON');
-    return { parsed: null, errorReason: 'invalid_json' };
-  }
-  return { parsed };
+  return { parsed: r.parsed };
 }
 
 const LIVE_MARKET_RE = /\b(?:share\s*price|stock\s*price|market\s*price|nse|bse|live\s*(?:price|nav|quote)|current\s*(?:share|stock)\s*price)\b/i;
 
+export { parseVerdict };
 export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerifyResult> {
   const skipReason = getSkipReason(input);
   if (skipReason) {
@@ -198,7 +160,7 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
   const first = await runCheck(input);
   if (!first.parsed) {
     log.warn({ traceId: input.traceId, errorReason: first.errorReason }, 'claimVerify failed or timed out; failing open');
-    return { answer: input.answer, changed: false, verdict: 'failed', invoked: true, didRetrieve: false, errorReason: first.errorReason };
+    return { answer: input.answer, changed: false, verdict: 'failed', invoked: true, didRetrieve: false, errorReason: first.errorReason, errorDetail: first.errorDetail };
   }
   let parsed = first.parsed;
 
@@ -221,7 +183,7 @@ export async function verifyClaims(input: ClaimVerifyInput): Promise<ClaimVerify
         const second = await runCheck(input);
         if (!second.parsed) {
           log.warn({ traceId: input.traceId, errorReason: second.errorReason }, 'claimVerify second pass failed; failing open');
-          return { answer: input.answer, changed: false, verdict: 'failed', invoked: true, didRetrieve, errorReason: second.errorReason };
+          return { answer: input.answer, changed: false, verdict: 'failed', invoked: true, didRetrieve, errorReason: second.errorReason, errorDetail: second.errorDetail };
         }
         parsed = second.parsed;
       }
