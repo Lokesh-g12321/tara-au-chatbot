@@ -74,4 +74,32 @@ function check(answer, { context = '', userText = '', sourceUrls = [] } = {}) {
   return { figures, urls: [...new Set(urls)] };
 }
 
-export { check, figuresIn };
+// Validates that each verifiable figure on a line/sentence with inline citation(s) [n] is actually supported
+// by the specific cited source(s) (or tool output), not merely present in an unrelated source.
+function checkCitationBindings(answer, sources = [], { toolText = '' } = {}) {
+  if (!sources.length) return [];
+  const findings = [];
+  const body = answer.replace(/```[\s\S]*?```/g, '');
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const isStructured = /^\s*(?:[-*+]|\d+[.)]|\|)/.test(rawLine);
+    const segments = isStructured ? [line] : line.split(/(?<=[.!?])\s+(?=[A-Z*_(\[])/);
+    for (const seg of segments) {
+      const cites = [...new Set([...seg.matchAll(/\[(\d{1,3})\](?!\()/g)].map((m) => +m[1]).filter((n) => n >= 1 && n <= sources.length))];
+      if (!cites.length) continue;
+      const figs = figuresIn(seg);
+      if (!figs.length) continue;
+      const citedText = cites.map((n) => `${sources[n - 1]?.title || ''}\n${sources[n - 1]?.text || ''}`).join('\n');
+      const okCited = makeChecker(citedText + (toolText ? '\n' + toolText : ''));
+      for (const f of figs) {
+        if (!okCited(f)) {
+          findings.push({ citations: cites, figure: f.raw, line: seg.slice(0, 160) });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+export { check, figuresIn, checkCitationBindings };

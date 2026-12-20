@@ -50,7 +50,23 @@
   }
   window.TaraLinkify = linkContacts; // used by visual blocks (e.g. stat tiles with a helpline)
 
-  function inline(s) {
+  const isAuUrl = (u) => /^https:\/\/(?:www\.)?au\.bank\.in(?:\/|$)/i.test(u || '');
+  function linkCitations(html, sources = []) {
+    if (!sources.length) return html;
+    const byNum = new Map(sources.filter((s) => s && s.n && isAuUrl(s.url)).map((s) => [Number(s.n), s]));
+    if (!byNum.size) return html;
+    return html.split(/(<a\b[\s\S]*?<\/a>|<code\b[\s\S]*?<\/code>|<[^>]+>)/).map((part, i) => {
+      if (i % 2) return part;
+      return part.replace(/\[(\d{1,3})\](?!\()/g, (m, num) => {
+        const s = byNum.get(Number(num));
+        if (!s) return m;
+        const label = esc(s.title || s.url);
+        return `<a class="cite-ref" href="${esc(s.url)}" target="_blank" rel="noopener" title="${label}" aria-label="Source ${num}: ${label}">${num}</a>`;
+      });
+    }).join('');
+  }
+
+  function inline(s, sources = []) {
     s = s.replace(/\[email(?:&#160;|\s)*protected\]/gi, '\u0000CP\u0000'); // AU's site hides emails behind this placeholder
     let t = esc(s);
     t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -58,34 +74,35 @@
     t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
     t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
     t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    t = linkCitations(t, sources);
     t = linkContacts(t);
     return t.replace(/\u0000CP\u0000/g, `<a class="ct-link" href="${AU_CONTACT_PAGE}" target="_blank" rel="noopener">${I('mail')} email (see AU contact page)</a>`);
   }
 
   const splitRow = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
-  function blocks(md) {
+  function blocks(md, sources = []) {
     const lines = md.split('\n');
     let html = '', i = 0, para = [];
-    const flush = () => { if (para.length) { html += `<p>${para.map(inline).join('<br>')}</p>`; para = []; } };
+    const flush = () => { if (para.length) { html += `<p>${para.map((l) => inline(l, sources)).join('<br>')}</p>`; para = []; } };
     while (i < lines.length) {
       const line = lines[i];
       if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || '')) {
         flush();
         const head = splitRow(line); i += 2; const rows = [];
         while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(splitRow(lines[i++]));
-        html += `<table><thead><tr>${head.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        html += `<table><thead><tr>${head.map((h) => `<th>${inline(h, sources)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c, sources)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
         continue;
       }
       const h = line.match(/^(#{1,4})\s+(.*)/);
-      if (h) { flush(); html += `<h${h[1].length < 3 ? 3 : 4}>${inline(h[2])}</h${h[1].length < 3 ? 3 : 4}>`; i++; continue; }
+      if (h) { flush(); html += `<h${h[1].length < 3 ? 3 : 4}>${inline(h[2], sources)}</h${h[1].length < 3 ? 3 : 4}>`; i++; continue; }
       if (/^\s*([-*•])\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
         flush();
         const ordered = /^\s*\d+[.)]\s+/.test(line); const items = [];
         while (i < lines.length && (ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*•]\s+/).test(lines[i])) {
           items.push(lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, '')); i++;
         }
-        html += `<${ordered ? 'ol' : 'ul'}>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`;
+        html += `<${ordered ? 'ol' : 'ul'}>${items.map((x) => `<li>${inline(x, sources)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`;
         continue;
       }
       if (/^\s*(---|\*\*\*)\s*$/.test(line)) { flush(); i++; continue; }
@@ -146,12 +163,12 @@
   // (₹, %, ©, arrows and other typography are kept).
   const EMOJI = /(?![©®™\u2190-\u21ff])\p{Extended_Pictographic}(?:\ufe0f|\u200d\p{Extended_Pictographic}\ufe0f?|[\u{1F3FB}-\u{1F3FF}])*[ \t]?/gu;
   const noEmoji = (t) => t.replace(EMOJI, '');
-  function render(md, streaming) {
+  function render(md, streaming, sources = []) {
     md = noEmoji(tidy(md, streaming));
     let html = '', followups = [], last = 0, m, viz;
     const re = /```(\w*)[^\n]*\n([\s\S]*?)(```|$)/g;
     while ((m = re.exec(md))) {
-      html += blocks(md.slice(last, m.index));
+      html += blocks(md.slice(last, m.index), sources);
       const [, lang, body, close] = m; const done = close === '```';
       if (lang === 'visual') {
         html += `<div class="pending">${I('star', { fill: true })} Preparing…</div>`;
@@ -165,7 +182,7 @@
       last = m.index + m[0].length;
       if (!m[0].length) break;
     }
-    html += blocks(md.slice(last));
+    html += blocks(md.slice(last), sources);
     return { html, followups };
   }
 
@@ -250,7 +267,7 @@
   let askedByVoice = false;
 
   function finishBot(view, text, info, sources = [], unverified = [], msgId = null) {
-    const { html, followups } = render(text, false);
+    const { html, followups } = render(text, false, sources);
     view.bubble.innerHTML = html || '<p class="pending">(no answer)</p>';
     view.bubble.classList.remove('cursor');
     window.TaraViz && TaraViz.hydrate(view.bubble); // sortable tables, chart toggles, live calculators
@@ -289,9 +306,11 @@
       };
       meta.insertBefore(fb, meta.querySelector('span:not(.feedback)'));
     }
-    // Show the AU pages the answer cited ([1], [2]...); if it cited none, show the top matches.
-    const cited = sources.filter((s) => text.includes(`[${s.n}]`));
-    const list = (cited.length ? cited : sources.slice(0, 3)).filter((s) => /^https:\/\/www\.au\.bank\.in\//.test(s.url));
+    // Show the AU pages the answer cited ([1], [2]... outside fenced code blocks); if it cited none, show the top matches.
+    const proseOnly = text.replace(/```[\s\S]*?```/g, '');
+    const citedNums = new Set([...proseOnly.matchAll(/\[(\d{1,3})\](?!\()/g)].map((m) => Number(m[1])));
+    const cited = sources.filter((s) => citedNums.has(Number(s.n)));
+    const list = (cited.length ? cited : sources.slice(0, 3)).filter((s) => isAuUrl(s.url));
     if (list.length) {
       const src = document.createElement('div'); src.className = 'sources';
       src.innerHTML = `<span>${cited.length ? 'Sources' : 'Related on au.bank.in'}</span>` +
@@ -456,7 +475,7 @@
     try {
       const r = await fetch('/api/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-        body: JSON.stringify({ messages: history, lang: els.lang.value, conversationId: convId || undefined }),
+        body: JSON.stringify({ messages: history.map(({ role, content }) => ({ role, content })), lang: els.lang.value, conversationId: convId || undefined }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Server error ${r.status}`);
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
@@ -492,8 +511,9 @@
       // A link the server could not match to a real AU page is replaced by the home page, so nobody lands on a broken page.
       for (const u of unverified?.urls || []) answer = answer.split(u).join('https://www.au.bank.in');
       view.extra.querySelectorAll('.tool-step').forEach((n) => n.remove());
-      finishBot(view, answer, info, sources, unverified?.figures || [], msgId);
-      history.push({ role: 'assistant', content: answer });
+      const unverifiedFigs = unverified?.figures || [];
+      finishBot(view, answer, info, sources, unverifiedFigs, msgId);
+      history.push({ role: 'assistant', content: answer, sources, unverified: unverifiedFigs });
     } catch (e) {
       if (e.name === 'AbortError') {
         finishBot(view, (answer || '').trim() + '\n\n*(stopped)*', '');
@@ -522,7 +542,7 @@
     els.welcome.hidden = true;
     history.forEach((m) => {
       if (m.role === 'user') { addUser(m.content); window.TaraCtx = m.content; }
-      else { const v = addBot(); finishBot(v, m.content, ''); }
+      else { const v = addBot(); finishBot(v, m.content, '', m.sources || [], m.unverified || [], null); }
     });
     pruneFollowups(false);
     requestAnimationFrame(toBottom);
